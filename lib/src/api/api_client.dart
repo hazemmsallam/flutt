@@ -32,7 +32,6 @@ class ApiClient {
   Map<String, String> get _headers => {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer ${Config.customerRef}',
-        if (Config.buildAccess.isNotEmpty) 'X-Ticket-Build': Config.buildAccess,
       };
 
   // ---- events -------------------------------------------------------------

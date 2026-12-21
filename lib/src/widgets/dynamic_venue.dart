@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../config.dart';
+import '../diagnostics/diagnostics_log.dart';
 import '../models/seat_map.dart';
 import 'venue_tour.dart';
 import 'viewer_assets.dart';
@@ -92,7 +93,13 @@ class DynamicVenueState extends State<DynamicVenue> {
 
   void _armTimeout() {
     if (_supported && !_failed) {
-      _timeout = Timer(const Duration(seconds: 22), _fail);
+      _timeout = Timer(
+          const Duration(seconds: 22), () => _fail('startup timeout 22s'));
+    } else if (!_supported) {
+      final reason = kIsWeb || defaultTargetPlatform != TargetPlatform.android
+          ? 'unsupported platform'
+          : 'unsupported viewer configuration';
+      DiagnosticsLog.event('Live 3D fallback to 2D: $reason');
     }
   }
 
@@ -107,8 +114,9 @@ class DynamicVenueState extends State<DynamicVenue> {
     _instance++;
   }
 
-  void _fail() {
+  void _fail(String reason) {
     if (!mounted || _failed) return;
+    DiagnosticsLog.event('Live 3D fallback to 2D: $reason');
     _detach();
     setState(() => _failed = true);
   }
@@ -152,28 +160,31 @@ class DynamicVenueState extends State<DynamicVenue> {
         switch (message['type']) {
           case 'ready':
             if (_ready || message['version'] != 1) {
-              _fail();
+              _fail('invalid handshake');
               return null;
             }
             _ready = true;
             _sync();
           case 'rendered':
             if (!_ready) {
-              _fail();
+              _fail('frame before handshake');
               return null;
             }
             _timeout?.cancel();
-            if (!_rendered) setState(() => _rendered = true);
+            if (!_rendered) {
+              DiagnosticsLog.event('Live 3D shown event=${widget.map.eventId}');
+              setState(() => _rendered = true);
+            }
           case 'toggleSeat':
             if (_rendered && ModalRoute.of(context)?.isCurrent == true) {
               final seat = _session.requestedSeat(message);
               if (seat != null) widget.onToggle(seat);
             }
           case 'error':
-            _fail();
+            _fail('viewer error');
         }
       } on FormatException {
-        _fail();
+        _fail('malformed viewer message');
       }
       return null;
     });
@@ -185,7 +196,7 @@ class DynamicVenueState extends State<DynamicVenue> {
     try {
       await channel?.invokeMethod<void>(method, data);
     } on Exception {
-      if (channel == _channel) _fail();
+      if (channel == _channel) _fail('platform channel error');
     }
   }
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../api/api_client.dart';
+import '../diagnostics/diagnostics_log.dart';
 import '../models/event_summary.dart';
 import '../models/seat_map.dart';
 import '../models/booking.dart';
@@ -105,9 +106,25 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
   bool get _changed =>
       _held.length != _selected.length || !_held.containsAll(_selected);
 
+  String _presentation(SeatMap map) {
+    if (map.seats.isEmpty) return '2D sections';
+    if (!map.seatMap3d) return '2D seats';
+    if (map.viewerUrl == null && map.viewerVersion == null) return 'bundled 3D';
+    return 'live 3D';
+  }
+
   @override
   void initState() {
     super.initState();
+    DiagnosticsLog.event('Map loaded event=${_map.eventId} '
+        'mode=${_presentation(_map)} seats=${_map.seats.length} '
+        'held=${_held.length} limit=$_limit');
+    for (final admission in _ga.entries) {
+      if (admission.value > 0) {
+        DiagnosticsLog.event('GA selected event=${_map.eventId} '
+            'section=${admission.key} tickets=${admission.value}');
+      }
+    }
     _poll = Timer.periodic(const Duration(seconds: 8), (_) => _refresh());
     _refresh();
   }
@@ -126,6 +143,10 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
     try {
       final next = await widget.api.seatMap(widget.event.id);
       if (!mounted || _busy || booking != _booking) return;
+      if (_presentation(next) != _presentation(_map)) {
+        DiagnosticsLog.event('Map mode changed event=${next.eventId} '
+            'mode=${_presentation(next)}');
+      }
       final before = _selected.length;
       final available = {
         for (final s in next.seats)
@@ -136,6 +157,8 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
         _selected.retainAll(available);
       });
       if (before != _selected.length) {
+        DiagnosticsLog.event('Selection reduced by availability '
+            'event=${next.eventId} before=$before after=${_selected.length}');
         _snack(
             'Some replacements are no longer available. Choose another seat.');
       }
@@ -155,7 +178,8 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
     }
     setState(() => _busy = true);
     try {
-      await widget.api.cancel(booking.id);
+      await DiagnosticsLog.step('Release hold booking=${booking.id}',
+          () => widget.api.cancel(booking.id));
       if (mounted) Navigator.pop(context, false);
     } catch (e) {
       if (!mounted) return;
@@ -170,9 +194,10 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
     try {
       var booking = _booking;
       if (booking == null) {
-        booking = await widget.api.createBooking(
-            widget.event.id, _selected.toList(),
-            generalAdmission: _ga);
+        booking = await DiagnosticsLog.step<Booking>(
+            'Reserve event=${widget.event.id} tickets=$_count',
+            () => widget.api.createBooking(widget.event.id, _selected.toList(),
+                generalAdmission: _ga));
         if (!mounted) {
           await widget.api.cancel(booking.id);
           return;
@@ -181,22 +206,33 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
         _held = _ids(booking);
         setState(() {});
       } else if (_changed) {
-        booking =
-            await widget.api.changeItems(booking.id, _selected.toList(), _ga);
+        final id = booking.id;
+        booking = await DiagnosticsLog.step<Booking>(
+            'Modify booking=$id tickets=$_count',
+            () => widget.api.changeItems(id, _selected.toList(), _ga));
         if (!mounted) return;
         _booking = booking;
         _held = _ids(booking);
+      } else {
+        DiagnosticsLog.event('Booking unchanged, reusing hold');
       }
       if (!booking.isPending || _expired) {
+        DiagnosticsLog.event('Booking stopped, hold no longer active');
         _ended = true;
         return;
       }
+      DiagnosticsLog.event(
+          'Checkout booking=${booking.id} tickets=${booking.quantity}');
       final pending = booking;
       final paid = await Navigator.push<Booking>(
           context,
           MaterialPageRoute(
               builder: (_) => PaymentMethodsScreen(booking: pending)));
-      if (!mounted || paid == null) return;
+      if (!mounted) return;
+      if (paid == null) {
+        DiagnosticsLog.event('Returned to map from checkout');
+        return;
+      }
       _ended = true;
       await Navigator.push<void>(
           context,
@@ -295,13 +331,22 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
     _snack('Seat no longer available.');
   }
 
+  void _logSeatChange(Seat seat, {required bool added}) {
+    final action = added ? 'added' : 'removed';
+    final section = seat.sectionId == null ? '' : ' section=${seat.sectionId}';
+    DiagnosticsLog.event('Seat $action event=${_map.eventId}$section '
+        'seat=${seat.id} selected=${_selected.length} tickets=$_count');
+  }
+
   void _toggle(Seat s) {
     if (_busy || _expired) return;
     if (_selected.contains(s.id)) {
       setState(() => _selected.remove(s.id));
+      _logSeatChange(s, added: false);
       return;
     }
     if (!s.selectable && !_held.contains(s.id)) {
+      DiagnosticsLog.event('Seat rejected, unavailable');
       _snack('Seat ${_map.labels.seat(s.sectionId, s.label)} is unavailable.');
       return;
     }
@@ -309,14 +354,17 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
     if (section == null ||
         section.isGeneralAdmission ||
         section.price == null) {
+      DiagnosticsLog.event('Seat rejected, section unavailable');
       _snack('This section is unavailable.');
       return;
     }
     if (_count >= _limit) {
+      DiagnosticsLog.event('Seat rejected, ticket limit=$_limit');
       _snack('Maximum $_limit tickets per booking.');
       return;
     }
     setState(() => _selected.add(s.id));
+    _logSeatChange(s, added: true);
   }
 
   // Keep the map's constraints unchanged when the first chair is picked or
@@ -530,6 +578,9 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
                                       expiresAt: _booking!.expiresAt!,
                                       onExpired: () {
                                         if (mounted) {
+                                          if (!_ended && !_busy) {
+                                            DiagnosticsLog.event('Hold expired on map');
+                                          }
                                           setState(() => _ended = true);
                                         }
                                       },

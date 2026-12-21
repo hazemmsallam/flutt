@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
+import '../diagnostics/diagnostics_log.dart';
 import '../models/booking.dart';
 import '../theme/app_theme.dart';
 import '../widgets/event_countdown_banner.dart';
@@ -26,7 +27,7 @@ class _BookingsScreenState extends State<BookingsScreen> {
   @override
   void initState() {
     super.initState();
-    _future = _api.myBookings();
+    _future = DiagnosticsLog.step('My tickets', _api.myBookings);
   }
 
   @override
@@ -36,7 +37,7 @@ class _BookingsScreenState extends State<BookingsScreen> {
   }
 
   Future<void> _reload() async {
-    final request = _api.myBookings();
+    final request = DiagnosticsLog.step('My tickets', _api.myBookings);
     setState(() => _future = request);
     try {
       await request;

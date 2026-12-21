@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
 import '../config.dart';
+import '../diagnostics/diagnostics_log.dart';
 import '../models/event_summary.dart';
 import '../theme/app_theme.dart';
 import 'bookings_screen.dart';
@@ -23,11 +24,12 @@ class _EventsScreenState extends State<EventsScreen> {
   @override
   void initState() {
     super.initState();
-    _future = _api.availableEvents();
+    _future = DiagnosticsLog.step('Events', _api.availableEvents);
   }
 
   Future<void> _reload() async {
-    setState(() => _future = _api.availableEvents());
+    setState(
+        () => _future = DiagnosticsLog.step('Events', _api.availableEvents));
     await _future;
   }
 

@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// App-wide configuration and the persisted per-device customer reference.
 class Config {
   Config._();
-  static const buildAccess = String.fromEnvironment('TICKET_BUILD_ACCESS');
+  static const liveTest = bool.fromEnvironment('LIVE_TEST_PAYMENT');
   static const demo = bool.fromEnvironment('DEMO_BOOKING');
 
   /// Base URL of the event-ticketing API.
@@ -20,7 +20,7 @@ class Config {
   static const _customerRefKey = 'customerRef';
   static String? _customerRef;
 
-  /// The X-Customer-Ref sent with booking calls. Generated once per install and
+  /// The bearer reference sent with booking calls. Generated once per install and
   /// persisted so booking history survives app restarts.
   static String get customerRef => _customerRef ?? 'anonymous';
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
+import '../diagnostics/diagnostics_log.dart';
 import '../models/booking.dart';
 import '../widgets/admission_ticket_card.dart';
 import '../widgets/countdown.dart';
@@ -29,6 +30,7 @@ class _BookingScreenState extends State<BookingScreen> {
   @override
   void initState() {
     super.initState();
+    DiagnosticsLog.event('Booking details booking=${widget.bookingId}');
     _booking = widget.initial;
     if (_booking == null) _refresh();
   }
@@ -36,7 +38,8 @@ class _BookingScreenState extends State<BookingScreen> {
   Future<void> _refresh() async {
     if (_loadFailed) setState(() => _loadFailed = false);
     try {
-      final b = await _api.getBooking(widget.bookingId);
+      final b = await DiagnosticsLog.step('Load booking=${widget.bookingId}',
+          () => _api.getBooking(widget.bookingId));
       if (mounted) setState(() => _booking = b);
     } catch (_) {
       if (mounted && _booking == null) setState(() => _loadFailed = true);
@@ -66,7 +69,8 @@ class _BookingScreenState extends State<BookingScreen> {
   Future<void> _cancel() async {
     setState(() => _busy = true);
     try {
-      await _api.cancel(widget.bookingId);
+      await DiagnosticsLog.step('Cancel booking=${widget.bookingId}',
+          () => _api.cancel(widget.bookingId));
       if (mounted) Navigator.pop(context);
     } on ApiException catch (e) {
       if (mounted) _snack(e.message);

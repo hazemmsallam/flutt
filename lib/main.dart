@@ -19,7 +19,7 @@ class TicketingApp extends StatelessWidget {
       title: 'Ticketing',
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(),
-      builder: Config.demo || Config.buildAccess != ''
+      builder: Config.demo || Config.liveTest
           ? (context, child) => Column(children: [
                 const Material(
                     color: Color(0xff533516),

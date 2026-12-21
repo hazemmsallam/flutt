@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
+import '../diagnostics/diagnostics_log.dart';
 import '../models/event_detail.dart';
 import '../models/event_summary.dart';
 import '../models/seat_map.dart';
@@ -21,8 +22,11 @@ class EventDetailScreen extends StatefulWidget {
 
 class _EventDetailScreenState extends State<EventDetailScreen> {
   late final _api = widget.api ?? ApiClient();
-  late final Future<EventDetail> _detail = _api.eventDetail(widget.event.id);
-  late Future<SeatMap> _seatMap = _api.seatMap(widget.event.id);
+  late final Future<EventDetail> _detail = DiagnosticsLog.step(
+      'Event details event=${widget.event.id}',
+      () => _api.eventDetail(widget.event.id));
+  late Future<SeatMap> _seatMap = DiagnosticsLog.step(
+      'Pricing event=${widget.event.id}', () => _api.seatMap(widget.event.id));
   bool _expanded = false;
   final _quantities = <int, int>{};
   bool _opening = false;
@@ -71,6 +75,8 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
 
   void _adjust(VenueSection section, int value) {
     if (_opening) return;
+    DiagnosticsLog.event(
+        'Quantity event=${widget.event.id} section=${section.id} tickets=$value');
     setState(() {
       if (value == 0) {
         _quantities.remove(section.id);
@@ -84,19 +90,25 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     if (_opening) return;
     setState(() => _opening = true);
     final quantities = Map<int, int>.of(_quantities);
+    if (preview) DiagnosticsLog.event('Map preview event=${widget.event.id}');
     try {
       final booking = preview
           ? null
-          : await _api
-              .createBooking(widget.event.id, const [], seatedSections: {
-              for (final s in map.sections)
-                if (!s.isGeneralAdmission && quantities.containsKey(s.id))
-                  s.id: quantities[s.id]!
-            }, generalAdmission: {
-              for (final s in map.sections)
-                if (s.isGeneralAdmission && quantities.containsKey(s.id))
-                  s.id: quantities[s.id]!
-            });
+          : await DiagnosticsLog.step(
+              'Reserve by section event=${widget.event.id}',
+              () => _api.createBooking(widget.event.id, const [],
+                      seatedSections: {
+                        for (final s in map.sections)
+                          if (!s.isGeneralAdmission &&
+                              quantities.containsKey(s.id))
+                            s.id: quantities[s.id]!
+                      },
+                      generalAdmission: {
+                        for (final s in map.sections)
+                          if (s.isGeneralAdmission &&
+                              quantities.containsKey(s.id))
+                            s.id: quantities[s.id]!
+                      }));
       if (!mounted) {
         if (booking != null) await _api.cancel(booking.id);
         return;

@@ -163,6 +163,36 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  testWidgets('journey prints actions once and skips automatic map refreshes',
+      (t) async {
+    final messages = <String>[];
+    final original = debugPrint;
+    debugPrint = (String? message, {int? wrapWidth}) {
+      if (message != null && message.startsWith('[Journey]')) {
+        messages.add(message);
+      }
+    };
+    try {
+      await start(t, FakeApi());
+      await press(t, find.byTooltip('Add VIP'));
+      await press(t, find.text('Continue'));
+      expect(
+          messages.where(
+              (line) => line.contains('Quantity event=1 section=1 tickets=1')),
+          hasLength(1));
+      expect(messages.any((line) => line.contains('completed booking=42')),
+          isTrue);
+      expect(
+          messages.any((line) => line.contains('Map loaded event=1')), isTrue);
+      messages.clear();
+      await t.pump(const Duration(seconds: 9));
+      await t.pump();
+      expect(messages, isEmpty);
+    } finally {
+      debugPrint = original;
+    }
+  });
+
   testWidgets(
       'same names keep independent prices, selection, legend and search',
       (t) async {

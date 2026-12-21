@@ -7,6 +7,7 @@ import 'package:flutter/rendering.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../diagnostics/diagnostics_log.dart';
 import '../models/booking.dart';
 import '../theme/app_theme.dart';
 import 'events_screen.dart';
@@ -28,6 +29,13 @@ class AdmissionTicketScreen extends StatefulWidget {
 class _AdmissionTicketScreenState extends State<AdmissionTicketScreen> {
   final _ticketImage = GlobalKey();
   bool _exporting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    DiagnosticsLog.event(
+        'View ticket booking=${widget.booking.id} section=${widget.ticket.sectionId}');
+  }
 
   Future<void> _export({required bool share, Rect? shareOrigin}) async {
     setState(() => _exporting = true);

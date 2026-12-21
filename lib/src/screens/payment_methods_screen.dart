@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
+import '../diagnostics/diagnostics_log.dart';
 import '../models/booking.dart';
 import '../widgets/countdown.dart';
 
@@ -30,7 +31,8 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
     setState(() => _busy = true);
     try {
       if (!_paymentAccepted) {
-        final result = await _api.pay(booking.id);
+        final result = await DiagnosticsLog.step(
+            'Payment booking=${booking.id}', () => _api.pay(booking.id));
         if (!mounted) return;
         if (!result.success) {
           _notice(result.message ?? 'Payment failed. Try again.');
@@ -38,12 +40,17 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
         }
         _paymentAccepted = true;
       }
-      final confirmed = await _api.getBooking(booking.id);
+      final confirmed = await DiagnosticsLog.step(
+          'Load tickets booking=${booking.id}',
+          () => _api.getBooking(booking.id));
       if (!mounted) return;
       if (confirmed.isConfirmed &&
           confirmed.tickets.length == confirmed.quantity) {
+        DiagnosticsLog.event(
+            'Confirmation ready tickets=${confirmed.tickets.length}');
         Navigator.pop(context, confirmed);
       } else {
+        DiagnosticsLog.event('Tickets not ready');
         _notice('Tickets are not ready yet. Try loading them again.');
       }
     } catch (error) {
@@ -155,7 +162,12 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
                   child: Countdown(
                     expiresAt: expiresAt,
                     onExpired: () {
-                      if (mounted) setState(() => _expired = true);
+                      if (mounted) {
+                        if (!_paymentAccepted && !_busy) {
+                          DiagnosticsLog.event('Hold expired at checkout');
+                        }
+                        setState(() => _expired = true);
+                      }
                     },
                   ),
                 ),
