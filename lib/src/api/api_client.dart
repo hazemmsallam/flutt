@@ -25,12 +25,26 @@ class ApiClient {
 
   Uri _uri(String path) => Uri.parse('${Config.baseUrl}$path');
 
-  /// The server derives the buyer from this header alone — identity is never sent in a body,
-  /// so it cannot be rotated per request to dodge the per-user hold quota or rate limit.
-  Map<String, String> get _headers => {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ${Config.customerRef}',
-      };
+  static const _headers = {'Content-Type': 'application/json'};
+
+  // Read the current session for each request, including checkout and ticket
+  // lookups made by a different screen. Public event and viewer calls omit it.
+  Future<Map<String, String>> _bookingHeaders() async {
+    final String? value;
+    try {
+      value = await Config.bookingToken();
+    } catch (_) {
+      // Reader exceptions may contain sensitive details from the host app.
+      throw StateError('Could not read the booking session.');
+    }
+    final token = value
+        ?.trim()
+        .replaceFirst(RegExp(r'^Bearer(?:\s+|$)', caseSensitive: false), '');
+    return {
+      ..._headers,
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
 
   // ---- events -------------------------------------------------------------
 
@@ -62,7 +76,7 @@ class ApiClient {
       Map<int, int> generalAdmission = const {}}) async {
     final res = await _http.post(
       _uri('/api/bookings'),
-      headers: _headers,
+      headers: await _bookingHeaders(),
       body: jsonEncode({
         'eventId': eventId,
         'seatIds': seatIds,
@@ -81,7 +95,7 @@ class ApiClient {
   Future<Booking> changeItems(
       int id, List<int> seatIds, Map<int, int> generalAdmission) async {
     final res = await _http.put(_uri('/api/bookings/$id/items'),
-        headers: _headers,
+        headers: await _bookingHeaders(),
         body: jsonEncode({
           'seatIds': seatIds,
           'generalAdmission': [
@@ -93,12 +107,14 @@ class ApiClient {
   }
 
   Future<Booking> getBooking(int id) async {
-    final res = await _http.get(_uri('/api/bookings/$id'), headers: _headers);
+    final res = await _http.get(_uri('/api/bookings/$id'),
+        headers: await _bookingHeaders());
     return Booking.fromJson(_ok(res) as Map<String, dynamic>);
   }
 
   Future<List<Booking>> myBookings() async {
-    final res = await _http.get(_uri('/api/bookings'), headers: _headers);
+    final res = await _http.get(_uri('/api/bookings'),
+        headers: await _bookingHeaders());
     final list = _ok(res) as List;
     return list
         .map((e) => Booking.fromJson(e as Map<String, dynamic>))
@@ -106,14 +122,14 @@ class ApiClient {
   }
 
   Future<PaymentResult> pay(int id) async {
-    final res =
-        await _http.post(_uri('/api/bookings/$id/payment'), headers: _headers);
+    final res = await _http.post(_uri('/api/bookings/$id/payment'),
+        headers: await _bookingHeaders());
     return PaymentResult.fromJson(_ok(res) as Map<String, dynamic>);
   }
 
   Future<Booking> cancel(int id) async {
-    final res =
-        await _http.delete(_uri('/api/bookings/$id'), headers: _headers);
+    final res = await _http.delete(_uri('/api/bookings/$id'),
+        headers: await _bookingHeaders());
     return Booking.fromJson(_ok(res) as Map<String, dynamic>);
   }
 

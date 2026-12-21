@@ -218,6 +218,33 @@ void main() {
     expect(api.ids, [1, 3]);
   });
 
+  testWidgets('Continue reflects availability on the first frame of each poll',
+      (t) async {
+    final api = FakeApi();
+    await start(t, api);
+    await press(t, find.byTooltip('Add VIP'));
+    await press(t, find.byTooltip('Add Class A'));
+    TicketTotal total() => t.widget<TicketTotal>(find.byType(TicketTotal));
+    expect(total().onContinue, isNotNull);
+
+    // A second pump would hide a transient FutureBuilder waiting frame.
+    await t.pump(const Duration(seconds: 8));
+    expect(total().onContinue, isNotNull);
+    expect(total().total, 220);
+
+    api.limit = 1;
+    await t.pump(const Duration(seconds: 8));
+    expect(total().onContinue, isNull);
+    expect(find.text('Availability changed. Reset quantities'), findsOneWidget);
+
+    api.taken = true;
+    await t.pump(const Duration(seconds: 8));
+    expect(total().total, 100);
+    expect(total().onContinue, isNotNull);
+    expect(find.text('Sold Out'), findsNWidgets(2));
+    expect(api.creates, 0);
+  });
+
   testWidgets('per-class totals, sold out, map totals and replacement',
       (t) async {
     final api = FakeApi();

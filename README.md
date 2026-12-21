@@ -3,37 +3,51 @@
 Customer-facing app for the event-ticketing API. Browse events, pick seats on the **live
 seat map** (the exact layout arranged in the admin editor), hold seats, and pay.
 
-## Prerequisites
+## Use the signed-in session of a host app
 
-- Flutter SDK 3.3+ (`flutter --version`)
-- The event-ticketing backend running (default `http://localhost:8080`)
+Import the feature in the host app. Keep the existing imports for GetIt and
+GlobalLocalDataSource in that app. Register the callback after dependency
+registration and before opening the first ticketing screen.
 
-## First-time setup
+```dart
+import 'package:ticketing_mobile/ticketing_mobile.dart' as ticketing;
 
-This repo contains the app source (`lib/`, `pubspec.yaml`). Generate the platform runners
-and fetch packages:
-
-```bash
-cd ticketing_mobile
-flutter create .          # backfills android/ ios/ etc. (keeps lib/ and pubspec)
-flutter pub get
+Future<void> configureTicketing() async {
+  await ticketing.Config.init(
+    getToken: () => GetIt.I<GlobalLocalDataSource>().getToken(),
+  );
+}
 ```
 
-## Point it at your backend
+Call `await configureTicketing()` once during host startup. Open
+`const ticketing.EventsScreen()` from your navigator. If the feature is copied
+into another project, point the import at its local `ticketing_mobile.dart`.
 
-Edit `lib/src/config.dart` → `Config.baseUrl`:
+- Each booking request awaits the callback, including history, edits, payment
+  and cancellations. A raw token or a value already prefixed with `Bearer`
+  produces one `Authorization: Bearer <token>` header.
+- No device UUID or language headers are required. Public event, layout and
+  viewer requests omit the token. The feature does not save the host token.
+- A null or blank token omits Authorization. The server decides whether to
+  allow that request. Keep a signed-in session through checkout. A token
+  lookup error stops the request without switching to the device identity.
+- Configure `API_BASE_URL` for the intended backend. Use test credentials
+  for development. The test gateway associates bookings with the supplied
+  token, so a changed token can start a separate booking history.
 
-| Target | baseUrl |
-| --- | --- |
-| Android emulator | `http://10.0.2.2:8080` (default) |
-| iOS simulator / desktop | `http://localhost:8080` |
-| Physical device | `http://<your-machine-LAN-IP>:8080` |
+## Standalone development
 
-## Run
+Run the existing Android app from the project root. With no host callback,
+the standalone app uses its saved per-install reference as the bearer value.
+For a USB device and the default API address `http://127.0.0.1:8082`, run
 
-```bash
+```sh
+adb reverse tcp:8082 tcp:8082
 flutter run
 ```
+
+Use `--dart-define=API_BASE_URL=https://api.example.org` to select a different
+API origin at build time. Replace the example with your own origin.
 
 ## What it does
 
@@ -43,7 +57,7 @@ flutter run
   `InteractiveViewer`. Tap available seats to select; polls every 8s for live status.
 - **Hold** — `POST /api/bookings` with the selected `seatIds`.
 - **Booking** — expiry countdown, `POST /api/bookings/{id}/payment`, `DELETE /api/bookings/{id}`.
-- **My bookings** — `GET /api/bookings` (keyed by a per-install `X-Customer-Ref`).
+- **My bookings** — `GET /api/bookings` (scoped to the current bearer).
 
 ## Structure
 
@@ -51,12 +65,13 @@ flutter run
 lib/
   main.dart                     app entry (initialises Config, shows EventsScreen)
   src/
-    config.dart                 base URL + persisted customer ref
+    config.dart                 API origin and booking token provider
     api/api_client.dart         all HTTP calls + error parsing
     models/                     SeatMap/Seat, EventSummary, Booking
     theme/seat_colors.dart      type/status colours (match the admin)
     widgets/
-      seat_map_view.dart        the core renderer (InteractiveViewer + rotated tiles)
+      ticket_plan.dart          pricing rows and the interactive 2D seat map
+      dynamic_venue.dart        the live Android 3D viewer bridge
       countdown.dart            hold-expiry timer
     screens/                    events, seat map, booking, bookings list
 ```

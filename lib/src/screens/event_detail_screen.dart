@@ -25,8 +25,10 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   late final Future<EventDetail> _detail = DiagnosticsLog.step(
       'Event details event=${widget.event.id}',
       () => _api.eventDetail(widget.event.id));
-  late Future<SeatMap> _seatMap = DiagnosticsLog.step(
+  late Future<SeatMap> _initialMap = DiagnosticsLog.step(
       'Pricing event=${widget.event.id}', () => _api.seatMap(widget.event.id));
+  // A completed poll must not send the pricing UI back through a waiting frame.
+  SeatMap? _latestMap;
   bool _expanded = false;
   final _quantities = <int, int>{};
   bool _opening = false;
@@ -59,7 +61,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       setState(() {
         _quantities.removeWhere(
             (id, _) => (fresh.sectionById(id)?.available ?? 0) <= 0);
-        _seatMap = Future.value(fresh);
+        _latestMap = fresh;
       });
       if (previous != _quantities.length) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -138,10 +140,10 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
 
   @override
   Widget build(BuildContext context) => FutureBuilder<SeatMap>(
-      future: _seatMap,
+      future: _initialMap,
       builder: (context, snap) {
         final event = widget.event;
-        final map = snap.data;
+        final map = _latestMap ?? snap.data;
         final count = _quantities.values.fold<int>(0, (a, b) => a + b);
         final currency = event.currency ?? 'JOD';
         final soldOut = event.status == 'SOLD_OUT';
@@ -149,7 +151,6 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
         final ready = map != null &&
             count <= limit &&
             !soldOut &&
-            snap.connectionState == ConnectionState.done &&
             _quantities.entries.every((e) =>
                 map.sectionById(e.key)?.price != null &&
                 (map.sectionById(e.key)?.available ?? 0) >= e.value);
@@ -212,7 +213,8 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                                 Center(
                                     child: TextButton(
                                         onPressed: () => setState(() =>
-                                            _seatMap = _api.seatMap(event.id)),
+                                            _initialMap =
+                                                _api.seatMap(event.id)),
                                         child: const Text(
                                             'Unable to load pricing. Retry')))
                               else
@@ -260,9 +262,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                                 const Text('Total includes service fees.',
                                     style: TextStyle(
                                         color: AppColors.muted, fontSize: 12)),
-                              if (count > 0 &&
-                                  !ready &&
-                                  snap.connectionState == ConnectionState.done)
+                              if (count > 0 && !ready)
                                 TextButton(
                                     onPressed: () => setState(() {
                                           _quantities.clear();
