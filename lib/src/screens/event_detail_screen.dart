@@ -10,6 +10,7 @@ import '../models/event_summary.dart';
 import '../models/seat_map.dart';
 import '../theme/app_theme.dart';
 import '../widgets/countdown.dart';
+import '../widgets/hall_gallery.dart';
 import '../widgets/ticket_plan.dart';
 import 'events_screen.dart';
 import 'seat_map_screen.dart';
@@ -209,7 +210,8 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                   event: widget.event,
                   api: _api,
                   initialMap: map,
-                  quantities: preview ? const {} : quantities,
+                  quantities: quantities,
+                  resuming: active != null && active.id == booking?.id,
                   booking: booking)));
       if (!mounted) return;
       if (completed == true) {
@@ -257,6 +259,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
             _quantities.entries.every((e) =>
                 map.sectionById(e.key)?.price != null &&
                 (map.sectionById(e.key)?.available ?? 0) >= e.value);
+        final insets = MediaQuery.paddingOf(context);
         return PopScope(
             canPop: !_opening,
             child: Scaffold(
@@ -265,7 +268,8 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                 ListView(padding: EdgeInsets.zero, children: [
                   _Hero(event: event),
                   Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 22, 16, 24),
+                      padding: EdgeInsets.fromLTRB(
+                          16 + insets.left, 22, 16 + insets.right, 24),
                       child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -279,35 +283,55 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                                 future: _detail,
                                 builder: (context, detail) {
                                   final text = detail.data?.description ?? '';
-                                  if (text.isEmpty) {
+                                  final photos = detail.data?.hallImageUrls ??
+                                      const <String>[];
+                                  final video = detail.data?.hallVideo;
+                                  if (text.isEmpty &&
+                                      photos.isEmpty &&
+                                      video == null) {
                                     return const SizedBox.shrink();
                                   }
                                   return Column(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
                                       children: [
-                                        Text(text,
-                                            maxLines: _expanded ? null : 3,
-                                            overflow: _expanded
-                                                ? null
-                                                : TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                                color: AppColors.muted,
-                                                fontSize: 14,
-                                                height: 1.43)),
-                                        InkWell(
-                                            onTap: () => setState(
-                                                () => _expanded = !_expanded),
-                                            child: Padding(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                        vertical: 6),
-                                                child: Text(
-                                                    _expanded
-                                                        ? 'Show less'
-                                                        : 'More Details',
-                                                    style: const TextStyle(
-                                                        color: ticketOrange)))),
+                                        if (text.isNotEmpty) ...[
+                                          Text(text,
+                                              maxLines: _expanded ? null : 3,
+                                              overflow: _expanded
+                                                  ? null
+                                                  : TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                  color: AppColors.muted,
+                                                  fontSize: 14,
+                                                  height: 1.43)),
+                                          InkWell(
+                                              onTap: () => setState(
+                                                  () => _expanded = !_expanded),
+                                              child: Padding(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(vertical: 6),
+                                                  child: Text(
+                                                      _expanded
+                                                          ? 'Show less'
+                                                          : 'More Details',
+                                                      style: const TextStyle(
+                                                          color:
+                                                              ticketOrange)))),
+                                        ],
+                                        if (photos.isNotEmpty ||
+                                            video != null) ...[
+                                          if (text.isNotEmpty)
+                                            const SizedBox(height: 8),
+                                          HallGallery(
+                                            key: ValueKey(event.id),
+                                            hallName: event.hallName,
+                                            video: video,
+                                            imageUrls: photos
+                                                .map(resolveEventImage)
+                                                .toList(growable: false),
+                                          ),
+                                        ],
                                       ]);
                                 }),
                             const SizedBox(height: 14),
@@ -358,15 +382,23 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                               const SizedBox(height: 18),
                               if (map.sections.isEmpty)
                                 const Text('No tickets available.'),
-                              for (final s in map.sections)
-                                PriceRow(
-                                    section: s,
-                                    sectionLabel: map.sectionLabel(s),
-                                    quantity: _quantities[s.id] ?? 0,
-                                    canAdd: count < limit && !_opening,
-                                    currency: s.currency ?? currency,
-                                    soldOut: soldOut,
-                                    onChanged: (n) => _adjust(s, n)),
+                              for (final group in map.sectionsByName)
+                                PriceGroup(
+                                  name: map.sectionLabel(group.first),
+                                  rows: [
+                                    for (final s in group)
+                                      PriceRow(
+                                          key: ValueKey(s.id),
+                                          section: s,
+                                          grouped: group.length > 1,
+                                          side: map.sectionSide(s, group),
+                                          quantity: _quantities[s.id] ?? 0,
+                                          canAdd: count < limit && !_opening,
+                                          currency: s.currency ?? currency,
+                                          soldOut: soldOut,
+                                          onChanged: (n) => _adjust(s, n)),
+                                  ],
+                                ),
                               if (limit < 1)
                                 const Text("Booking configuration unavailable.")
                               else if (count >= limit)

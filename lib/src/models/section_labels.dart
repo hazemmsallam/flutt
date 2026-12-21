@@ -1,26 +1,27 @@
-/// A presentation-only index. Repeated seats/tickets in a single section
-/// don't constitute a naming conflict. Never send these labels back as names.
+/// Section IDs identify inventory, never customer-facing labels.
 class SectionLabels {
+  static String key(String name) => name.trim().toLowerCase();
+
   SectionLabels(Map<int?, String> sections) {
     final idsByName = <String, List<int>>{};
     for (final entry in sections.entries) {
       final id = entry.key;
-      final name = entry.value.trim().toLowerCase();
+      final name = key(entry.value);
       if (id == null || name.isEmpty) continue;
       idsByName.putIfAbsent(name, () => []).add(id);
     }
     for (final ids in idsByName.values) {
       if (ids.length < 2) continue;
       for (final id in ids) {
-        _disambiguated[id] = '${sections[id]!.trim()} #$id';
+        _sharedNames[id] = sections[id]!.trim();
       }
     }
   }
 
-  final _disambiguated = <int, String>{};
+  final _sharedNames = <int, String>{};
 
-  String call(int? id, String name) => _disambiguated[id] ?? name;
+  String call(int? id, String name) => name.trim();
 
   String seat(int? id, String label) =>
-      _disambiguated.containsKey(id) ? '${_disambiguated[id]} · $label' : label;
+      _sharedNames.containsKey(id) ? '${_sharedNames[id]} · $label' : label;
 }

@@ -297,7 +297,7 @@ class EventPoster extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (imageUrl?.isNotEmpty == true) {
-      return Image.network(_resolveImage(imageUrl!),
+      return Image.network(resolveEventImage(imageUrl!),
           fit: BoxFit.cover,
           errorBuilder: (_, __, ___) => const _PosterFallback());
     }
@@ -309,7 +309,7 @@ class EventPoster extends StatelessWidget {
 /// uploaded via admin (which saved `http://localhost:8082/...`) still loads on a
 /// phone that reaches the backend over ngrok. Absolute URLs whose host matches
 /// the base are kept as-is; everything else has its scheme+host replaced.
-String _resolveImage(String stored) {
+String resolveEventImage(String stored) {
   final src = Uri.tryParse(stored);
   final base = Uri.parse(Config.baseUrl);
   if (src == null) return stored;

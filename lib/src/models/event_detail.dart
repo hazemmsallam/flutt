@@ -1,11 +1,64 @@
+sealed class HallVideo {
+  const HallVideo();
+
+  static final _mp4 = RegExp(r'^/uploads/[a-fA-F0-9]{32}\.mp4$');
+  static final _youtubeId = RegExp(r'^[a-zA-Z0-9_-]{11}$');
+
+  static HallVideo? fromHall(Object? hall) {
+    if (hall is! Map) return null;
+    // An explicit null clears the video, even if an old URL is still present.
+    final video = hall.containsKey('video')
+        ? hall['video']
+        : {'type': 'SERVICE', 'url': hall['videoUrl']};
+    return switch (video) {
+      {'type': 'SERVICE', 'url': final String path} when _mp4.hasMatch(path) =>
+        ServiceVideo._(path),
+      {'type': 'YOUTUBE', 'videoId': final String id}
+          when _youtubeId.hasMatch(id) =>
+        YouTubeVideo._(id),
+      _ => null,
+    };
+  }
+}
+
+final class ServiceVideo extends HallVideo {
+  const ServiceVideo._(this.path);
+  final String path;
+}
+
+final class YouTubeVideo extends HallVideo {
+  const YouTubeVideo._(this.videoId);
+  final String videoId;
+}
+
 class EventDetail {
-  EventDetail({required this.description, required this.pricing});
+  EventDetail({
+    required this.description,
+    required this.pricing,
+    this.hallImageUrls = const [],
+    this.hallVideo,
+  });
 
   final String description;
   final List<EventPrice> pricing;
+  final List<String> hallImageUrls;
+  final HallVideo? hallVideo;
+
+  // Only accept the hall's public upload paths. Older responses omit them.
+  static final _upload =
+      RegExp(r'^/uploads/[a-fA-F0-9]{32}\.(?:jpg|png|webp|gif)$');
+
+  static List<String> _hallImages(Object? hall) {
+    final raw = hall is Map ? hall['imageUrls'] : null;
+    if (raw is! List) return const [];
+    return List.unmodifiable(
+        raw.whereType<String>().where(_upload.hasMatch).toSet());
+  }
 
   factory EventDetail.fromJson(Map<String, dynamic> json) => EventDetail(
         description: (json['description'] ?? '') as String,
+        hallImageUrls: _hallImages(json['hall']),
+        hallVideo: HallVideo.fromHall(json['hall']),
         pricing: (json['pricing'] as List? ?? const [])
             .map((e) => EventPrice.fromJson(e as Map<String, dynamic>))
             .toList(),

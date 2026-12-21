@@ -49,18 +49,20 @@ private fun trustedOrigin(raw: String?): String? {
     return "${uri.scheme}://${uri.rawAuthority}"
 }
 
-// Untrusted page content can request a seat toggle, never a booking or payment.
+// The page can identify a seat or ask Flutter to open a section picker.
+// Quantities, reservations and payments stay on the Flutter side.
 private fun validatedMessage(raw: String): String? {
     if (raw.length !in 1..256) return null
     val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-    return when (json.opt("type")) {
+    return when (val type = json.opt("type")) {
         "ready" -> if (json.length() == 2 && json.opt("version") == 1)
             """{"type":"ready","version":1}""" else null
-        "toggleSeat" -> {
-            val id = json.opt("seatId")
+        "toggleSeat", "chooseAdmission" -> {
+            val field = if (type == "toggleSeat") "seatId" else "sectionId"
+            val id = json.opt(field)
             if (json.length() != 2 || (id !is Int && id !is Long) ||
                 (id as Number).toLong() !in 1..9007199254740991L) return null
-            """{"type":"toggleSeat","seatId":$id}"""
+            """{"type":"$type","$field":$id}"""
         }
         "rendered" -> if (json.length() == 1) """{"type":"rendered"}""" else null
         // An explicit JS error or a malformed message both trigger fallback.

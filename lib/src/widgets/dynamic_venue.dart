@@ -12,13 +12,14 @@ import '../models/seat_map.dart';
 import 'venue_tour.dart';
 import 'viewer_assets.dart';
 
-/// Only the drawing and seat IDs cross the viewer boundary. Keep the camera
-/// intact when an availability poll or a selection changes only seat state.
+/// Only the drawing and map selections cross the viewer boundary. Keep the
+/// camera intact when availability or ticket quantities change.
 class VenueSession {
   SeatMap? _map;
   String? _geometry;
 
-  String update(SeatMap map, Set<int> selected, Set<int> held) {
+  String update(SeatMap map, Set<int> selected, Set<int> held,
+      {Map<int, int>? gaQuantities}) {
     final geometry = identical(_map, map) ? _geometry! : venueTourJson(map);
     final changed = geometry != _geometry;
     _map = map;
@@ -27,9 +28,18 @@ class VenueSession {
       for (final section in map.sections)
         if (!section.isGeneralAdmission && section.price != null) section.id
     };
+    // A zero keeps the area interactive and clears a previous selection.
+    // Omitting the field preserves the original seat-only protocol.
+    final admissions = {
+      if (gaQuantities != null)
+        for (final section in map.sections)
+          if (section.isGeneralAdmission)
+            'section:${section.id}': gaQuantities[section.id] ?? 0
+    };
     return jsonEncode({
       'type': changed ? 'layout' : 'state',
       if (changed) ...{'version': 1, 'layout': jsonDecode(geometry)},
+      if (admissions.isNotEmpty) 'admissions': admissions,
       'selected': selected.toList(),
       'available': [
         for (final seat in map.seats)
@@ -53,6 +63,19 @@ class VenueSession {
     }
     return null;
   }
+
+  VenueSection? requestedSection(Map<String, dynamic> message) {
+    final id = message['sectionId'];
+    if (message.length != 2 ||
+        message['type'] != 'chooseAdmission' ||
+        id is! int ||
+        id <= 0 ||
+        id > 9007199254740991) {
+      return null;
+    }
+    final section = _map?.sectionById(id);
+    return section != null && section.isGeneralAdmission ? section : null;
+  }
 }
 
 class DynamicVenue extends StatefulWidget {
@@ -62,11 +85,20 @@ class DynamicVenue extends StatefulWidget {
       required this.selected,
       required this.held,
       required this.onToggle,
+      this.gaQuantities = const {},
+      this.onSectionTap,
       required this.fallback});
   final SeatMap map;
   final Set<int> selected, held;
   final ValueChanged<Seat> onToggle;
+  final Map<int, int> gaQuantities;
+  final ValueChanged<VenueSection>? onSectionTap;
   final Widget fallback;
+
+  static bool supports(SeatMap map) =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      ViewerAssets.supports(map, Config.baseUrl);
 
   @override
   DynamicVenueState createState() => DynamicVenueState();
@@ -76,14 +108,15 @@ class DynamicVenueState extends State<DynamicVenue> {
   MethodChannel? _channel;
   ViewerAssets? _assets;
   Timer? _timeout;
+  Stopwatch? _startup;
   VenueSession _session = VenueSession();
+  Map<int, int>? _sentAdmissions;
   bool _ready = false, _rendered = false, _failed = false;
   int _instance = 0;
 
-  bool get _supported =>
-      !kIsWeb &&
-      defaultTargetPlatform == TargetPlatform.android &&
-      ViewerAssets.supports(widget.map, Config.baseUrl);
+  bool get _supported => DynamicVenue.supports(widget.map);
+  Map<int, int>? get _admissions =>
+      widget.onSectionTap == null ? null : widget.gaQuantities;
 
   @override
   void initState() {
@@ -93,6 +126,7 @@ class DynamicVenueState extends State<DynamicVenue> {
 
   void _armTimeout() {
     if (_supported && !_failed) {
+      if (kDebugMode) _startup = Stopwatch()..start();
       _timeout = Timer(
           const Duration(seconds: 22), () => _fail('startup timeout 22s'));
     } else if (!_supported) {
@@ -110,13 +144,28 @@ class DynamicVenueState extends State<DynamicVenue> {
     _assets?.close();
     _assets = null;
     _session = VenueSession();
+    _sentAdmissions = null;
     _ready = _rendered = false;
     _instance++;
   }
 
+  void _logOutcome(String outcome) {
+    if (!kDebugMode) return;
+    _startup?.stop();
+    final stage = switch ((_channel, _ready, _rendered)) {
+      (null, _, _) => 'no-platform-view',
+      (_, false, _) => 'waiting-ready',
+      (_, _, false) => 'waiting-rendered',
+      _ => 'rendered',
+    };
+    DiagnosticsLog.event('Live 3D $outcome event=${widget.map.eventId} '
+        'stage=$stage startupMs=${_startup?.elapsedMilliseconds} '
+        '${_assets?.debugSummary ?? 'files=not-started'}');
+  }
+
   void _fail(String reason) {
     if (!mounted || _failed) return;
-    DiagnosticsLog.event('Live 3D fallback to 2D: $reason');
+    _logOutcome('fallback to 2D: $reason');
     _detach();
     setState(() => _failed = true);
   }
@@ -137,6 +186,7 @@ class DynamicVenueState extends State<DynamicVenue> {
       _armTimeout();
     } else if (_ready &&
         (oldWidget.map != widget.map ||
+            !mapEquals(_sentAdmissions, _admissions) ||
             !setEquals(oldWidget.selected, widget.selected) ||
             !setEquals(oldWidget.held, widget.held))) {
       _sync();
@@ -172,13 +222,18 @@ class DynamicVenueState extends State<DynamicVenue> {
             }
             _timeout?.cancel();
             if (!_rendered) {
-              DiagnosticsLog.event('Live 3D shown event=${widget.map.eventId}');
               setState(() => _rendered = true);
+              _logOutcome('shown');
             }
           case 'toggleSeat':
             if (_rendered && ModalRoute.of(context)?.isCurrent == true) {
               final seat = _session.requestedSeat(message);
               if (seat != null) widget.onToggle(seat);
+            }
+          case 'chooseAdmission':
+            if (_rendered && ModalRoute.of(context)?.isCurrent == true) {
+              final section = _session.requestedSection(message);
+              if (section != null) widget.onSectionTap?.call(section);
             }
           case 'error':
             _fail('viewer error');
@@ -200,8 +255,14 @@ class DynamicVenueState extends State<DynamicVenue> {
     }
   }
 
-  void _sync() => unawaited(_invoke(
-      'send', _session.update(widget.map, widget.selected, widget.held)));
+  void _sync() {
+    final admissions = _admissions;
+    _sentAdmissions = admissions == null ? null : Map.of(admissions);
+    unawaited(_invoke(
+        'send',
+        _session.update(widget.map, widget.selected, widget.held,
+            gaQuantities: admissions)));
+  }
 
   bool camera(String action, {int? seatId}) {
     if (!_rendered) return false;

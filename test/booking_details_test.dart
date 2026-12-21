@@ -38,11 +38,11 @@ void main() {
     await tester.pumpWidget(MaterialApp(
         theme: buildAppTheme(),
         home: BookingScreen(bookingId: 101, initial: booking)));
-    expect(find.text('VIP #33'), findsNWidgets(2));
-    expect(find.text('VIP #5'), findsOneWidget);
+    expect(find.text('VIP'), findsNWidgets(3));
+    expect(find.textContaining('VIP #'), findsNothing);
     await tester.scrollUntilVisible(find.text('44.00 JOD'), 250);
-    expect(find.text('VIP #33  ·  ×2'), findsOneWidget);
-    expect(find.text('VIP #5  ·  ×1'), findsOneWidget);
+    expect(find.text('VIP  ·  ×2'), findsOneWidget);
+    expect(find.text('VIP  ·  ×1'), findsOneWidget);
   });
 
   testWidgets('mixed booking shows issued tickets and grouped payment details',

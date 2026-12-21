@@ -35,6 +35,36 @@ into another project, point the import at its local `ticketing_mobile.dart`.
   for development. The test gateway associates bookings with the supplied
   token, so a changed token can start a separate booking history.
 
+## Live 3D in an Android host
+
+Importing Dart alone leaves the Android view unregistered. Include
+[`DynamicVenueFactory.kt`](android/app/src/main/kotlin/com/example/ticketing_mobile/DynamicVenueFactory.kt)
+in the host Android source set and adjust its package or import. In the host's
+`configureFlutterEngine`, after `super.configureFlutterEngine(flutterEngine)`,
+register it once on the engine that displays ticketing. For a cached engine,
+register it when creating that engine.
+
+```kotlin
+flutterEngine.platformViewsController.registry.registerViewFactory(
+    "dynamic-venue",
+    DynamicVenueFactory(flutterEngine.dartExecutor.binaryMessenger)
+)
+```
+
+Rebuild the host app. In a debug build, filter the console for `[Journey] Live 3D`.
+Startup has 22 seconds in total, including file transfers (12 seconds per file).
+
+- `no-platform-view` means Flutter never received Android's creation callback.
+  Check factory registration and platform view creation errors first.
+- `waiting-ready` means the view connected but the viewer hasn't sent `ready`.
+  `waiting-rendered` means the handshake completed without a first frame.
+- `firstFileError=network` or `timeout-12s` suggests checking connectivity from
+  the phone. `http-403` is an example HTTP rejection. `unexpected-type` can
+  indicate an HTML challenge page in place of a script.
+- `firstFileError=none` only means no file failure was observed. Check
+  `filesLoaded` and `pending` for unfinished transfers. If files loaded and
+  none are pending, check Android System WebView, hardware acceleration and WebGL2.
+
 ## Standalone development
 
 Run the existing Android app from the project root. With no host callback,

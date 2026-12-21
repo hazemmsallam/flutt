@@ -4,9 +4,7 @@ import 'package:ticketing_mobile/src/models/seat_map.dart';
 import 'package:ticketing_mobile/src/widgets/venue_tour.dart';
 
 void main() {
-  test(
-      'tour uses section ID for duplicate names and keeps row and ticket names intact',
-      () {
+  test('tour keeps section IDs in keys only and shows the original names', () {
     final map = SeatMap.fromJson({
       'eventId': 6,
       'sections': [
@@ -27,14 +25,15 @@ void main() {
       ]
     });
     final layout = jsonDecode(venueTourJson(map));
-    expect(layout['sections'].map((s) => s['name']),
-        ['VIP #19', 'VIP #7', 'Class A']);
+    expect(layout['sections'].map((s) => s['name']), ['VIP', 'VIP', 'Class A']);
+    expect(layout['sections'].map((s) => s['clientKey']),
+        ['section:19', 'section:7', 'section:5']);
     expect(layout['seats'].map((s) => s['sectionKey']),
         ['section:7', 'section:19', null]);
     expect(layout['seats'].map((s) => s['rowLabel']), everyElement('1'));
     expect(layout['seats'].map((s) => s['sectionName']), everyElement('VIP'));
     expect(map.sections[0].name, 'VIP');
-    expect(map.labels.seat(19, '1-1'), 'VIP #19 · 1-1');
+    expect(map.labels.seat(19, '1-1'), 'VIP · 1-1');
     expect(map.labels.seat(5, '1-1'), '1-1');
   });
 

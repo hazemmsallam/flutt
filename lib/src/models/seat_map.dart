@@ -52,6 +52,57 @@ class SeatMap {
   final List<VenueSection> sections;
   late final labels = SectionLabels({for (final s in sections) s.id: s.name});
 
+  /// Group only for display. Selection and pricing still use each section ID.
+  late final sectionsByName = _groupSections();
+
+  List<List<VenueSection>> _groupSections() {
+    final groups = <Object, List<VenueSection>>{};
+    for (final section in sections) {
+      final name = SectionLabels.key(section.name);
+      groups
+          .putIfAbsent(name.isEmpty ? section.id : name, () => [])
+          .add(section);
+    }
+    return groups.values.toList(growable: false);
+  }
+
+  // Only show a side for two horizontally separate areas. Section IDs and
+  // the order of the server response say nothing about the layout.
+  late final _horizontalBounds = _sectionBounds();
+
+  Map<int, (double, double)> _sectionBounds() {
+    final bounds = <int, (double, double)>{};
+    void include(int id, double left, double right) {
+      final current = bounds[id];
+      bounds[id] = (
+        current == null || left < current.$1 ? left : current.$1,
+        current == null || right > current.$2 ? right : current.$2,
+      );
+    }
+
+    for (final seat in seats) {
+      final id = seat.sectionId;
+      if (id != null) include(id, seat.x, seat.x + seat.w);
+    }
+    for (final section in sections.where((s) => s.hasBoundary)) {
+      for (final point in section.points) {
+        include(section.id, point.dx, point.dx);
+      }
+    }
+    return bounds;
+  }
+
+  String? sectionSide(VenueSection section, List<VenueSection> group) {
+    if (group.length != 2) return null;
+    final other = group.first.id == section.id ? group.last : group.first;
+    final a = _horizontalBounds[section.id];
+    final b = _horizontalBounds[other.id];
+    if (a == null || b == null) return null;
+    if (a.$2 <= b.$1) return 'Left';
+    if (b.$2 <= a.$1) return 'Right';
+    return null;
+  }
+
   String sectionLabel(VenueSection s) => labels(s.id, s.name);
   String seatSectionLabel(Seat seat) => labels(seat.sectionId,
       sectionById(seat.sectionId)?.name ?? seat.sectionName ?? '');

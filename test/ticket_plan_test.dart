@@ -12,6 +12,7 @@ import 'package:ticketing_mobile/src/screens/events_screen.dart';
 import 'package:ticketing_mobile/src/screens/payment_methods_screen.dart';
 import 'package:ticketing_mobile/src/models/booking.dart';
 import 'package:ticketing_mobile/src/theme/app_theme.dart';
+import 'package:ticketing_mobile/src/widgets/section_map_view.dart';
 import 'package:ticketing_mobile/src/widgets/ticket_plan.dart';
 import 'package:ticketing_mobile/src/widgets/venue_3d_view.dart';
 
@@ -79,8 +80,8 @@ class FakeApi extends ApiClient {
       {Map<int, int> seatedSections = const {},
       Map<int, int> generalAdmission = const {}}) async {
     creates++;
-    seated = seatedSections;
-    ga = generalAdmission;
+    seated = Map.of(seatedSections);
+    ga = Map.of(generalAdmission);
     ids = [
       ...seatIds,
       if (seated.containsKey(1)) 1,
@@ -93,9 +94,9 @@ class FakeApi extends ApiClient {
   Future<Booking> changeItems(
       int id, List<int> seatIds, Map<int, int> generalAdmission) async {
     expect(id, 42);
-    expect(generalAdmission, ga);
     updates++;
-    ids = seatIds;
+    ids = List.of(seatIds);
+    ga = Map.of(generalAdmission);
     return result();
   }
 
@@ -171,6 +172,66 @@ class FakeApi extends ApiClient {
       });
 }
 
+class TerraceApi extends FakeApi {
+  TerraceApi() {
+    threeD = true;
+    viewerVersion = 1;
+    gaStock = 80;
+  }
+
+  @override
+  int get gaUnitTotal => 26;
+
+  String tierKey = 'section:4';
+  String mode = 'TERRACE';
+
+  @override
+  Future<SeatMap> seatMap(int id) async => SeatMap.fromJson({
+        'eventId': id,
+        'seatMap3d': threeD,
+        'viewerVersion': viewerVersion,
+        'viewerUrl': '/viewer/v1/index.html',
+        'maxTicketsPerBooking': limit,
+        'layoutWidth': 400,
+        'layoutHeight': 300,
+        'stagePoints': [
+          {'x': 100, 'y': 240},
+          {'x': 300, 'y': 240},
+          {'x': 300, 'y': 280},
+          {'x': 100, 'y': 280},
+        ],
+        'sections': [
+          {
+            'id': 4,
+            'name': 'Gallery',
+            'bookingMode': 'GENERAL_ADMISSION',
+            'price': 25,
+            'capacity': 120,
+            'available': gaStock - (ga[4] ?? 0),
+            'points': [
+              {'x': 10, 'y': 180},
+              {'x': 200, 'y': 10},
+              {'x': 390, 'y': 180},
+              {'x': 200, 'y': 140},
+            ],
+          }
+        ],
+        'layoutObjects': [
+          {
+            'objectType': 'SEATING_TIERS',
+            'layoutWidth': 0,
+            'layoutDepth': 0,
+            'viewerData': {
+              'sections': {
+                tierKey: {'mode': mode, 'rows': 6},
+              },
+            },
+          }
+        ],
+        'seats': [],
+      });
+}
+
 void main() {
   test('older venues keep gold finishes and new halls read the saved style',
       () {
@@ -205,6 +266,118 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  bool addEnabled(WidgetTester t, String label) =>
+      t
+          .widget<IconButton>(find.byWidgetPredicate(
+              (w) => w is IconButton && w.tooltip == 'Add $label'))
+          .onPressed !=
+      null;
+
+  testWidgets(
+      '2D preview keeps pricing quantities and creates the edited GA hold once',
+      (t) async {
+    final api = TerraceApi()..threeD = false;
+    await start(t, api);
+    await press(t, find.byTooltip('Add Gallery'));
+    await press(t, find.text('Seating Plan Layout'));
+    final plan = find.byType(SectionMapView);
+    expect(t.widget<SectionMapView>(plan).gaQuantities, {4: 1});
+    expect(find.text('Gallery × 1'), findsOneWidget);
+    expect(api.creates, 0);
+    final rect = t.getRect(find.descendant(
+        of: plan,
+        matching: find
+            .byWidgetPredicate((w) => w is CustomPaint && w.painter != null)));
+    await t.tapAt(rect.topLeft + Offset(rect.width / 2, rect.height * .3));
+    await t.pumpAndSettle();
+    await press(t, find.byTooltip('Add Gallery'));
+    await press(t, find.text('Apply quantity'));
+    expect(t.widget<SectionMapView>(plan).gaQuantities, {4: 2});
+    expect(find.text('52 JOD'), findsOneWidget);
+    expect(api.creates, 0);
+    await press(t, find.text('Continue'));
+    expect(api.creates, 1);
+    expect(api.updates, 0);
+    expect(api.ids, isEmpty);
+    expect(api.seated, isEmpty);
+    expect(api.ga, {4: 2});
+    final booking = t
+        .widget<PaymentMethodsScreen>(find.byType(PaymentMethodsScreen))
+        .booking;
+    expect(booking.generalAdmission.single.sectionId, 4);
+    expect(booking.generalAdmission.single.quantity, 2);
+  });
+
+  for (final remove in [true, false]) {
+    testWidgets(
+        remove
+            ? 'clearing GA keeps the held seat and submits no GA lines'
+            : 'increasing GA counts held seats toward the limit and updates once',
+        (t) async {
+      final api = FakeApi()..limit = 3;
+      await start(t, api);
+      await press(t, find.byTooltip('Add VIP'));
+      await press(t, find.byTooltip('Add GA1'));
+      await press(t, find.text('Continue'));
+      await press(t, find.text('GA1 × 1'));
+      await press(t, find.byTooltip(remove ? 'Remove GA1' : 'Add GA1'));
+      if (!remove) {
+        expect(addEnabled(t, 'GA1'), isFalse);
+        expect(find.text('Maximum 3 tickets per booking.'), findsOneWidget);
+      }
+      await press(t, find.text('Apply quantity'));
+      final requested = remove ? <int, int>{} : {4: 2};
+      final plan = t.widget<HallPlan>(find.byType(HallPlan));
+      expect(plan.gaQuantities, requested);
+      expect(plan.selected, {1});
+      expect(t.widget<TicketTotal>(find.byType(TicketTotal)).total,
+          remove ? 120 : 320);
+      expect(api.ga, {4: 1});
+      expect(api.updates, 0);
+      await press(t, find.text('Continue'));
+      expect(api.ids, [1]);
+      expect(api.ga, requested);
+      expect(api.updates, 1);
+      final booking = t
+          .widget<PaymentMethodsScreen>(find.byType(PaymentMethodsScreen))
+          .booking;
+      expect(booking.quantity, remove ? 1 : 3);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(t.widget<HallPlan>(find.byType(HallPlan)).gaQuantities, requested);
+      await press(t, find.text('Continue'));
+      expect(find.byType(PaymentMethodsScreen), findsOneWidget);
+      expect(api.creates, 1);
+      expect(api.updates, 1);
+      expect(api.releases, 0);
+    });
+  }
+
+  testWidgets('a sold-out section still lets the holder restore their ticket',
+      (t) async {
+    final api = FakeApi()..gaStock = 1;
+    await start(t, api);
+    await press(t, find.byTooltip('Add GA1'));
+    await press(t, find.text('Continue'));
+    final plan = t.widget<HallPlan>(find.byType(HallPlan));
+    expect(plan.map.sectionById(4)!.available, 0);
+    expect(plan.gaQuantities, {4: 1});
+    await press(t, find.text('GA1 × 1'));
+    expect(find.textContaining('1 available to you'), findsOneWidget);
+    expect(addEnabled(t, 'GA1'), isFalse);
+    await press(t, find.byTooltip('Remove GA1'));
+    await press(t, find.text('Apply quantity'));
+    expect(t.widget<TicketTotal>(find.byType(TicketTotal)).onContinue, isNull);
+    await press(t, find.text('GA1 × 0'));
+    await press(t, find.byTooltip('Add GA1'));
+    await press(t, find.text('Apply quantity'));
+    await press(t, find.text('Continue'));
+    expect(find.byType(PaymentMethodsScreen), findsOneWidget);
+    expect(api.ga, {4: 1});
+    expect(api.creates, 1);
+    expect(api.updates + api.releases, 0);
+  });
+
   testWidgets('journey prints actions once and skips automatic map refreshes',
       (t) async {
     final messages = <String>[];
@@ -235,29 +408,96 @@ void main() {
     }
   });
 
+  testWidgets('legend lists each name once and preserves distinct colors',
+      (t) async {
+    final map = SeatMap.fromJson({
+      'eventId': 2,
+      'sections': [
+        {'id': 13, 'name': 'VIP', 'color': '#ffa800'},
+        {'id': 12, 'name': 'Class A', 'color': '#43769e'},
+        {'id': 14, 'name': ' vip ', 'color': '#FFA800'},
+        {'id': 15, 'name': 'Class A', 'color': '#5C6BC0'},
+      ]
+    });
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: PlanLegend(map: map))));
+    expect(find.text('VIP'), findsOneWidget);
+    expect(find.text('Class A'), findsOneWidget);
+    expect(find.textContaining('#'), findsNothing);
+    expect(t.widgetList<Container>(find.byType(Container)).map((w) => w.color),
+        const [Color(0xffffa800), Color(0xff43769e), Color(0xff5c6bc0)]);
+  });
+
   testWidgets(
-      'same names keep independent prices, selection, legend and search',
+      'shared names hide IDs while pricing, selection and search retain the section',
       (t) async {
     final api = FakeApi()..sameNames = true;
     await start(t, api);
-    await press(t, find.byTooltip('Add VIP #1'));
-    await press(t, find.byTooltip('Add VIP #2'));
-    await press(t, find.byTooltip('Add VIP #2'));
+    expect(find.textContaining('VIP #'), findsNothing);
+    expect(find.text('VIP'), findsOneWidget);
+    final vip = find.widgetWithText(PriceGroup, 'VIP');
+    expect(find.descendant(of: vip, matching: find.byType(PriceRow)),
+        findsNWidgets(2));
+    for (final label in ['Left', 'Right', '120 JOD', '100 JOD']) {
+      expect(
+          find.descendant(of: vip, matching: find.text(label)), findsOneWidget);
+    }
+    await press(t, find.byTooltip('Add VIP Left'));
+    await press(t, find.byTooltip('Add VIP Right'));
+    await press(t, find.byTooltip('Add VIP Right'));
     expect(t.widget<TicketTotal>(find.byType(TicketTotal)).total, 320);
     await press(t, find.text('Continue'));
     expect(api.seated, {1: 1, 2: 2});
-    for (final id in [1, 2]) {
-      expect(find.text('VIP #$id'), findsOneWidget);
-      expect(find.text('VIP #$id × $id'), findsOneWidget);
-    }
+    expect(find.text('VIP'), findsOneWidget);
+    expect(find.textContaining('VIP #'), findsNothing);
+    expect(find.text('VIP × 1'), findsOneWidget);
+    expect(find.text('VIP × 2'), findsOneWidget);
     await press(t, find.byTooltip('Choose by seat number'));
-    await t.enterText(find.byType(TextField), 'VIP #2');
+    await t.enterText(find.byType(TextField), 'VIP S3');
     await t.pumpAndSettle();
     expect(find.widgetWithText(ListTile, 'S0'), findsNothing);
     await press(t, find.widgetWithText(ListTile, 'S3'));
     expect(t.widget<HallPlan>(find.byType(HallPlan)).selected, {1, 3});
     await press(t, find.text('Continue'));
     expect(api.ids, [1, 3]);
+  });
+
+  testWidgets('one sold-out side leaves the other price and counter active',
+      (t) async {
+    final api = FakeApi()
+      ..sameNames = true
+      ..taken = true;
+    await start(t, api);
+    final vip = find.widgetWithText(PriceGroup, 'VIP');
+    expect(find.descendant(of: vip, matching: find.text('Sold Out')),
+        findsOneWidget);
+    expect(find.byTooltip('Add VIP Left'), findsNothing);
+    await press(t, find.byTooltip('Add VIP Right'));
+    expect(t.widget<TicketTotal>(find.byType(TicketTotal)).total, 100);
+    await press(t, find.text('Continue'));
+    expect(api.seated, {2: 1});
+  });
+
+  test('side labels follow the map, never section IDs or response order', () {
+    final map = SeatMap.fromJson({
+      'eventId': 2,
+      'sections': [
+        {'id': 14, 'name': 'VIP'},
+        {'id': 13, 'name': 'VIP'},
+        {'id': 15, 'name': 'Class A'},
+        {'id': 12, 'name': 'Class A'},
+      ],
+      'seats': [
+        {'seatId': 1, 'sectionId': 14, 'layoutX': 250},
+        {'seatId': 2, 'sectionId': 13, 'layoutX': 450},
+        {'seatId': 3, 'sectionId': 15, 'layoutX': 220},
+        {'seatId': 4, 'sectionId': 12, 'layoutX': 230},
+      ]
+    });
+    final vip = map.sectionsByName.first;
+    expect(map.sectionSide(vip.last, vip), 'Right');
+    expect(map.sectionSide(vip.first, vip), 'Left');
+    final other = map.sectionsByName.last;
+    expect(map.sectionSide(other.first, other), isNull);
   });
 
   testWidgets('Continue reflects availability on the first frame of each poll',
@@ -421,13 +661,8 @@ void main() {
     expect(api.releases, 0);
     expect(t.widget<TicketTotal>(find.byType(TicketTotal)).total, 220);
   });
-  testWidgets(
-      'Live 3D has no switch and a viewer error keeps the hold and selection in 2D',
-      (t) async {
-    final api = FakeApi()
-      ..threeD = true
-      ..viewerVersion = 1
-      ..ids = [1];
+  Future<void> Function(Map<String, dynamic>) mockViewer(WidgetTester t,
+      {ValueChanged<Map<String, dynamic>>? sent}) {
     final messenger = t.binding.defaultBinaryMessenger;
     late MethodChannel channel;
     messenger.setMockMethodCallHandler(SystemChannels.platform_views,
@@ -435,20 +670,35 @@ void main() {
       if (call.method == 'create') {
         expect(call.arguments['viewType'], 'dynamic-venue');
         channel = MethodChannel('dynamic-venue/${call.arguments['id']}');
-        messenger.setMockMethodCallHandler(channel, (call) async => null);
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'send') {
+            sent?.call(
+                jsonDecode(call.arguments as String) as Map<String, dynamic>);
+          }
+          return null;
+        });
         return 1;
       }
       return null;
     });
-    Future<void> message(Map<String, dynamic> body) async {
+    return (body) async {
       await messenger.handlePlatformMessage(
           channel.name,
           channel.codec
               .encodeMethodCall(MethodCall('message', jsonEncode(body))),
           (_) {});
       await t.pump();
-    }
+    };
+  }
 
+  testWidgets(
+      'Live 3D has no switch and a viewer error keeps the hold and selection in 2D',
+      (t) async {
+    final api = FakeApi()
+      ..threeD = true
+      ..viewerVersion = 1
+      ..ids = [1];
+    final message = mockViewer(t);
     await t.pumpWidget(MaterialApp(
         theme: buildAppTheme(),
         home: SeatMapScreen(
@@ -493,6 +743,97 @@ void main() {
     expect(t.widget<HallPlan>(find.byType(HallPlan)).selected, {1, 2});
     expect(t.widget<HallPlan>(find.byType(HallPlan)).held, {1});
     expect(api.updates + api.releases + api.creates, 0);
+  });
+
+  testWidgets(
+      'GA terraces edit quantity from Live 3D and keep it through 2D fallback',
+      (t) async {
+    final api = TerraceApi();
+    final packets = <Map<String, dynamic>>[];
+    final message = mockViewer(t, sent: packets.add);
+    await start(t, api);
+    await press(t, find.byTooltip('Add Gallery'));
+    await press(t, find.byTooltip('Add Gallery'));
+    await t.tap(find.text('Continue'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.pump();
+    expect(api.creates, 1);
+    expect(api.ga, {4: 2});
+    expect(api.seated, isEmpty);
+    expect(api.ids, isEmpty);
+    expect(find.byType(AndroidView), findsOneWidget);
+    expect(find.byTooltip('Zoom in'), findsOneWidget);
+    expect(find.byTooltip('Choose by seat number'), findsNothing);
+    expect(find.text('Selection'), findsNothing);
+    expect(find.text('Gallery × 2'), findsOneWidget);
+    await message({'type': 'ready', 'version': 1});
+    await message({'type': 'rendered'});
+    final packet = packets.first;
+    expect(packet['type'], 'layout');
+    expect(packet['admissions'], {'section:4': 2});
+    expect(packet['available'], isEmpty);
+    expect(packet['selected'], isEmpty);
+    expect(packet['layout']['seats'], isEmpty);
+    final objects = packet['layout']['layoutObjects'] as List;
+    expect(objects.single['viewerData']['sections']['section:4']['mode'],
+        'TERRACE');
+    await message({'type': 'toggleSeat', 'seatId': 1});
+    await message({'type': 'chooseAdmission', 'sectionId': 4});
+    await t.pumpAndSettle();
+    expect(find.text('General admission · No assigned seat'), findsOneWidget);
+    await press(t, find.byTooltip('Add Gallery'));
+    await press(t, find.text('Apply quantity'));
+    expect(packets.last['type'], 'state');
+    expect(packets.last['admissions'], {'section:4': 3});
+    expect(api.ga, {4: 2});
+    await message({'type': 'error'});
+    await t.pumpAndSettle();
+    expect(find.byType(SectionMapView), findsOneWidget);
+    expect(find.byType(HallPlan), findsNothing);
+    expect(find.text('Gallery × 3'), findsOneWidget);
+    expect(t.widget<SectionMapView>(find.byType(SectionMapView)).gaQuantities,
+        {4: 3});
+    api.threeD = false;
+    await t.pump(const Duration(seconds: 8));
+    await t.pumpAndSettle();
+    expect(t.widget<SectionMapView>(find.byType(SectionMapView)).gaQuantities,
+        {4: 3});
+    await press(t, find.text('Continue'));
+    expect(find.byType(PaymentMethodsScreen), findsOneWidget);
+    expect(api.creates, 1);
+    expect(api.ga, {4: 3});
+    expect(api.updates, 1);
+    expect(api.releases, 0);
+  });
+
+  testWidgets('ordinary GA, mismatched keys and unsupported viewers stay in 2D',
+      (t) async {
+    final api = TerraceApi()..mode = 'TIERED';
+    await start(t, api);
+    await press(t, find.text('Seating Plan Layout'));
+    expect(find.byType(SectionMapView), findsOneWidget);
+    expect(find.textContaining('Tap a section to choose tickets.'),
+        findsOneWidget);
+    expect(find.text('Choose tickets'), findsOneWidget);
+    expect(find.text('Find a seat'), findsNothing);
+    api.mode = 'TERRACE';
+    api.tierKey = 'section:42';
+    await t.pump(const Duration(seconds: 8));
+    await t.pump();
+    expect(find.byType(SectionMapView), findsOneWidget);
+    api.tierKey = 'section:4';
+    api.viewerVersion = 2;
+    await t.pump(const Duration(seconds: 8));
+    await t.pump();
+    expect(find.byType(SectionMapView), findsOneWidget);
+    api.viewerVersion = 1;
+    api.threeD = false;
+    await t.pump(const Duration(seconds: 8));
+    await t.pump();
+    expect(find.byType(SectionMapView), findsOneWidget);
+    expect(find.byType(AndroidView), findsNothing);
+    expect(api.creates, 0);
   });
 
   testWidgets(
@@ -674,7 +1015,7 @@ void main() {
     await press(t, find.textContaining('Resume booking'));
     final plan = t.widget<HallPlan>(find.byType(HallPlan));
     expect(plan.selected, {1});
-    expect(find.text('GA1 × 1'), findsOneWidget);
+    expect(plan.gaQuantities, {4: 1});
     await press(t, find.text('Continue'));
     final resumed = t
         .widget<PaymentMethodsScreen>(find.byType(PaymentMethodsScreen))

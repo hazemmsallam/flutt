@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -111,6 +114,118 @@ void main() {
       '/viewer/v1/bad.js'
     ]);
   });
+  test('viewer file summary keeps only the first sanitized failure', () async {
+    for (final error in ['network', 'http-403', 'unexpected-type', 'empty']) {
+      final assets = ViewerAssets(local, entry, client: MockClient((req) async {
+        if (req.url.path == entry) {
+          return http.Response('ok', 200,
+              headers: {'content-type': 'text/html'});
+        }
+        return switch (error) {
+          'network' => throw http.ClientException('private token', req.url),
+          'http-403' => http.Response('private response', 403),
+          'empty' => http.Response('', 200,
+              headers: {'content-type': 'text/javascript'}),
+          _ => http.Response('private body', 200,
+              headers: {'content-type': 'private/header'}),
+        };
+      }));
+      addTearDown(assets.close);
+      expect(await assets.read(entry), isNotNull);
+      expect(await assets.read('/viewer/v1/private.js'), isNull);
+      expect(await assets.read('$entry?private'), isNull);
+      expect(
+          assets.debugSummary, 'filesLoaded=1 pending=0 firstFileError=$error');
+    }
+  });
+
+  testWidgets('a pending file reaches its own 12s timeout', (tester) async {
+    final response = Completer<http.Response>();
+    final assets =
+        ViewerAssets(local, entry, client: MockClient((_) => response.future));
+    addTearDown(assets.close);
+    final bytes = assets.read(entry);
+    await tester.pump(const Duration(seconds: 11));
+    expect(assets.debugSummary, 'filesLoaded=0 pending=1 firstFileError=none');
+    await tester.pump(const Duration(seconds: 1));
+    expect(await bytes, isNull);
+    response.complete(
+        http.Response('late', 200, headers: {'content-type': 'text/html'}));
+    await tester.pump();
+    expect(assets.debugSummary,
+        'filesLoaded=0 pending=0 firstFileError=timeout-12s');
+  });
+
+  for (final stage in [
+    'no-platform-view',
+    'waiting-ready',
+    'waiting-rendered',
+    'rendered'
+  ]) {
+    testWidgets('3D startup reports $stage once', (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final creation = Completer<int>();
+      late MethodChannel channel;
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views,
+          (call) async {
+        if (call.method != 'create') return null;
+        channel = MethodChannel('dynamic-venue/${call.arguments['id']}');
+        messenger.setMockMethodCallHandler(channel, (_) async => null);
+        if (stage == 'no-platform-view') return creation.future;
+        return 1;
+      });
+      Future<void> message(String body) async {
+        await messenger.handlePlatformMessage(
+            channel.name,
+            channel.codec.encodeMethodCall(MethodCall('message', body)),
+            (_) {});
+        await tester.pump();
+      }
+
+      final log = <String>[];
+      final original = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null && message.startsWith('[Journey]')) {
+          log.add(message);
+        }
+      };
+      try {
+        await tester.pumpWidget(MaterialApp(
+            home: DynamicVenue(
+                map: hall(),
+                selected: const {},
+                held: const {},
+                onToggle: (_) {},
+                fallback: const Text('2D'))));
+        await tester.pump();
+        if (stage == 'waiting-rendered' || stage == 'rendered') {
+          await message('{"type":"ready","version":1}');
+        }
+        if (stage == 'rendered') {
+          await message('{"type":"rendered"}');
+          await message('{"type":"rendered"}');
+        }
+        await tester.pump(const Duration(seconds: 22));
+        creation.complete(1);
+        await tester.pump();
+      } finally {
+        debugPrint = original;
+      }
+      expect(
+          find.text('2D'), stage == 'rendered' ? findsNothing : findsOneWidget);
+      expect(
+          log.single,
+          contains(
+              stage == 'rendered' ? 'Live 3D shown' : 'startup timeout 22s'));
+      expect(log.single, contains('event=2 stage=$stage startupMs='));
+      expect(
+          log.single,
+          endsWith(stage == 'no-platform-view'
+              ? 'files=not-started'
+              : 'filesLoaded=0 pending=0 firstFileError=none'));
+    });
+  }
+
   test(
       'selection and inventory update in place, preserving holds and new visual types',
       () {
@@ -146,5 +261,127 @@ void main() {
         session.requestedSeat({'type': 'toggleSeat', 'seatId': 1, 'price': 1}),
         isNull);
     expect(session.requestedSeat({'type': 'payment', 'seatId': 1}), isNull);
+  });
+
+  test('mixed halls send only GA quantities and preserve the seat protocol',
+      () {
+    final session = VenueSession();
+    final map = hall();
+    map.sections.add(VenueSection.fromJson(
+        {'id': 4, 'name': 'Standing', 'bookingMode': 'GENERAL_ADMISSION'}));
+    final layout = jsonDecode(
+        session.update(map, {1}, {}, gaQuantities: {1: 9, 3: 2, 100: 3}));
+    expect(layout['type'], 'layout');
+    expect(layout['selected'], [1]);
+    expect(layout['available'], [1]);
+    expect(layout['admissions'], {'section:3': 2, 'section:4': 0});
+    expect(jsonDecode(session.update(map, {}, {}, gaQuantities: {4: 1})), {
+      'type': 'state',
+      'selected': [],
+      'available': [1],
+      'admissions': {'section:3': 0, 'section:4': 1}
+    });
+    expect(
+        jsonDecode(session.update(map, {}, {})), isNot(contains('admissions')));
+    final seated = hall()..sections.removeWhere((s) => s.isGeneralAdmission);
+    expect(jsonDecode(session.update(seated, {}, {}, gaQuantities: {3: 1})),
+        isNot(contains('admissions')));
+  });
+
+  test('viewer requests can only identify a current GA section', () {
+    final session = VenueSession();
+    final map = hall();
+    Map<String, dynamic> request(Object? id) =>
+        {'type': 'chooseAdmission', 'sectionId': id};
+    expect(session.requestedSection(request(3)), isNull);
+    session.update(map, {}, {}, gaQuantities: {});
+    expect(session.requestedSection(request(3)), same(map.sections.last));
+    for (final id in [null, 0, -2, 1, 999, '3', 3.0]) {
+      expect(session.requestedSection(request(id)), isNull);
+    }
+    expect(session.requestedSection({...request(3), 'quantity': 2}), isNull);
+    expect(session.requestedSection({'type': 'toggleSeat', 'sectionId': 3}),
+        isNull);
+    session.update(SeatMap.fromJson({'eventId': 3}), {}, {});
+    expect(session.requestedSection(request(3)), isNull);
+  });
+
+  testWidgets('seatless viewer opens the Flutter picker only while visible',
+      (t) async {
+    final map = hall()..seats.clear();
+    map.sections.removeWhere((s) => !s.isGeneralAdmission);
+    final sent = <Map<String, dynamic>>[];
+    final taps = <int>[];
+    final quantities = <int, int>{};
+    final messenger = t.binding.defaultBinaryMessenger;
+    late MethodChannel channel;
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views,
+        (call) async {
+      if (call.method != 'create') return null;
+      channel = MethodChannel('dynamic-venue/${call.arguments['id']}');
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'send') {
+          sent.add(
+              jsonDecode(call.arguments as String) as Map<String, dynamic>);
+        }
+        return null;
+      });
+      return 1;
+    });
+
+    Future<void> message(String body) async {
+      await messenger.handlePlatformMessage(channel.name,
+          channel.codec.encodeMethodCall(MethodCall('message', body)), (_) {});
+      await t.pump();
+    }
+
+    var enabled = true;
+    late StateSetter refresh;
+    await t.pumpWidget(MaterialApp(home: StatefulBuilder(builder: (_, set) {
+      refresh = set;
+      return DynamicVenue(
+          map: map,
+          selected: const {},
+          held: const {},
+          onToggle: (_) => fail('No seat IDs belong to this venue'),
+          gaQuantities: quantities,
+          onSectionTap: enabled ? (s) => taps.add(s.id) : null,
+          fallback: const Text('2D'));
+    })));
+    await t.pump();
+    const tap = '{"type":"chooseAdmission","sectionId":3}';
+    await message('{"type":"ready","version":1}');
+    expect(sent.single['type'], 'layout');
+    expect(sent.single['admissions'], {'section:3': 0});
+    await message(tap);
+    expect(taps, isEmpty);
+    await message('{"type":"rendered"}');
+    await message(tap);
+    expect(taps, [3]);
+    refresh(() => quantities[3] = 2);
+    await t.pump();
+    expect(sent.last, {
+      'type': 'state',
+      'selected': [],
+      'available': [],
+      'admissions': {'section:3': 2}
+    });
+    refresh(() {});
+    await t.pump();
+    expect(sent, hasLength(2));
+
+    final context = t.element(find.byType(DynamicVenue));
+    unawaited(showDialog<void>(
+        context: context, builder: (_) => const AlertDialog()));
+    await t.pumpAndSettle();
+    await message(tap);
+    expect(taps, [3]);
+    Navigator.of(context).pop();
+    await t.pumpAndSettle();
+    refresh(() => enabled = false);
+    await t.pump();
+    expect(sent.last, isNot(contains('admissions')));
+    await message(tap);
+    expect(taps, [3]);
   });
 }

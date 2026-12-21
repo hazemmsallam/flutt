@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:http/http.dart' as http;
 
 import '../models/seat_map.dart';
@@ -13,6 +14,18 @@ class ViewerAssets {
 
   final String baseUrl, entry;
   final http.Client _client;
+
+  // Summarize once at the viewer boundary. Never log paths or response data.
+  int _loaded = 0, _pending = 0;
+  String? _firstError;
+
+  String get debugSummary =>
+      'filesLoaded=$_loaded pending=$_pending firstFileError=${_firstError ?? 'none'}';
+
+  Uint8List? _reject(String reason) {
+    if (kDebugMode) _firstError ??= reason;
+    return null;
+  }
 
   static final _entry = RegExp(r'^/viewer/v[1-9][0-9]{0,5}/index\.html$');
   static final _path = RegExp(
@@ -45,13 +58,22 @@ class ViewerAssets {
         !path.startsWith(entry.substring(0, entry.lastIndexOf('/') + 1)) ||
         path.contains('..') ||
         (path != entry && !_path.hasMatch(path))) {
-      return null;
+      return _reject('blocked-path');
     }
+    if (kDebugMode) _pending++;
     try {
-      return await _fetch(Uri.parse(baseUrl).resolve(path))
+      final bytes = await _fetch(Uri.parse(baseUrl).resolve(path))
           .timeout(const Duration(seconds: 12));
+      if (kDebugMode && bytes != null) _loaded++;
+      return bytes;
+    } on TimeoutException {
+      return _reject('timeout-12s');
+    } on http.ClientException {
+      return _reject('network');
     } catch (_) {
-      return null;
+      return _reject('read-error');
+    } finally {
+      if (kDebugMode) _pending--;
     }
   }
 
@@ -75,14 +97,17 @@ class ViewerAssets {
         response.statusCode != 200 ||
         (response.contentLength ?? 0) > maxBytes) {
       await response.stream.listen(null).cancel();
-      return null;
+      if (response.statusCode != 200) {
+        return _reject('http-${response.statusCode}');
+      }
+      return _reject(allowed ? 'too-large' : 'unexpected-type');
     }
     final buffer = BytesBuilder(copy: false);
     await for (final data in response.stream) {
-      if (buffer.length + data.length > maxBytes) return null;
+      if (buffer.length + data.length > maxBytes) return _reject('too-large');
       buffer.add(data);
     }
-    return buffer.isEmpty ? null : buffer.takeBytes();
+    return buffer.isEmpty ? _reject('empty') : buffer.takeBytes();
   }
 
   void close() => _client.close();

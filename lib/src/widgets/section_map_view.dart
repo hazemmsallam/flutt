@@ -3,7 +3,13 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../models/seat_map.dart';
+import '../theme/app_theme.dart';
 import 'polygon_label.dart';
+
+// The live viewer carries tier settings in a zero-footprint layout object.
+// Keep it out of the furniture layer and the detailed map controls.
+bool _hasFurniture(SeatMap map) =>
+    map.tables.any((t) => !t.isAccess && t.w > 0 && t.d > 0);
 
 /// The venue seen as *sections* rather than seats — the first thing a customer meets
 /// after picking an event.
@@ -22,22 +28,30 @@ class SectionMapView extends StatelessWidget {
     required this.map,
     required this.onSectionTap,
     this.selectedSectionId,
+    this.gaQuantities = const {},
+    this.admissionStock = const {},
   });
 
   final SeatMap map;
   final ValueChanged<VenueSection> onSectionTap;
   final int? selectedSectionId;
+  final Map<int, int> gaQuantities, admissionStock;
+
+  bool _enabled(VenueSection s) =>
+      !s.isGeneralAdmission ||
+      (admissionStock[s.id] ?? s.available) > 0 ||
+      (gaQuantities[s.id] ?? 0) > 0;
 
   @override
   Widget build(BuildContext context) {
     final drawable = map.sections.where((s) => s.hasBoundary).toList();
 
     if (drawable.isEmpty && map.stagePoints.isEmpty && map.tables.isEmpty) {
-      return const _NoBoundaries();
+      return _NoBoundaries(
+          hasAdmission: map.sections.any((s) => s.isGeneralAdmission));
     }
 
-    final detailed =
-        map.tables.any((t) => !t.isAccess) && map.stagePoints.isNotEmpty;
+    final detailed = _hasFurniture(map) && map.stagePoints.isNotEmpty;
     final layout = LayoutBuilder(
       builder: (context, constraints) {
         // Fit the whole hall in view — this is an overview, so it should never need panning
@@ -61,7 +75,7 @@ class SectionMapView extends StatelessWidget {
                 // overlap should select what the customer actually sees.
                 for (final s in drawable.reversed) {
                   if (sectionContains(s.points, p)) {
-                    onSectionTap(s);
+                    if (_enabled(s)) onSectionTap(s);
                     return;
                   }
                 }
@@ -73,6 +87,8 @@ class SectionMapView extends StatelessWidget {
                   stagePoints: map.stagePoints,
                   scale: scale,
                   selectedId: selectedSectionId,
+                  gaQuantities: Map.of(gaQuantities),
+                  admissionStock: admissionStock,
                   textDirection: Directionality.of(context),
                 ),
                 size: Size(w, h),
@@ -82,7 +98,8 @@ class SectionMapView extends StatelessWidget {
         );
       },
     );
-    if (!detailed) return layout;
+    // The booking screen already displays an interactive quantity strip.
+    if (!detailed || admissionStock.isNotEmpty) return layout;
     return Column(children: [
       Expanded(child: layout),
       SizedBox(
@@ -93,11 +110,18 @@ class SectionMapView extends StatelessWidget {
           separatorBuilder: (_, __) => const SizedBox(width: 8),
           itemBuilder: (context, i) {
             final s = drawable[i];
+            final quantity = gaQuantities[s.id] ?? 0;
+            final detail = quantity > 0
+                ? '$quantity selected'
+                : s.available <= 0
+                    ? 'Sold out'
+                    : s.price == null
+                        ? '${s.available}'
+                        : '${s.price!.toStringAsFixed(2)} ${s.currency ?? "JOD"}';
             return TextButton.icon(
-              onPressed: () => onSectionTap(s),
+              onPressed: _enabled(s) ? () => onSectionTap(s) : null,
               icon: Icon(Icons.circle, size: 11, color: _colorOf(s)),
-              label: Text(
-                  '${map.sectionLabel(s)} · ${s.available > 0 ? s.price?.toStringAsFixed(2) ?? s.available : "Sold out"}${s.available > 0 && s.price != null ? " JOD" : ""}',
+              label: Text('${map.sectionLabel(s)} · $detail',
                   style: const TextStyle(color: Colors.white, fontSize: 12)),
             );
           },
@@ -125,6 +149,88 @@ bool sectionContains(List<Offset> polygon, Offset p) {
   return inside;
 }
 
+/// Shared by the section overview and mixed seat maps. A customer's own hold
+/// may account for the last tickets, even when the public count is zero.
+void paintAdmissionArea(Canvas canvas, SeatMap map, VenueSection section,
+    double scale, int quantity, TextDirection direction,
+    {bool focused = false, int? stock}) {
+  final path = Path()
+    ..addPolygon(section.points.map((p) => p * scale).toList(), true);
+  final bounds = path.getBounds();
+  if (bounds.isEmpty) return;
+  final selected = quantity > 0;
+  final available = stock ?? section.available;
+  final soldOut = !selected && available <= 0;
+  final color = _colorOf(section);
+  canvas.drawPath(
+      path,
+      Paint()
+        ..color = color.withValues(
+            alpha: soldOut
+                ? .1
+                : selected || focused
+                    ? .48
+                    : .28));
+  canvas.drawPath(
+      path,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = selected || focused ? 3 : 1.6
+        ..color = selected
+            ? AppColors.orange
+            : soldOut
+                ? color.withValues(alpha: .35)
+                : color);
+
+  final center = path.contains(bounds.center)
+      ? bounds.center
+      : polygonLabelPoint(section.points) * scale;
+  final detail = selected
+      ? '$quantity selected'
+      : soldOut
+          ? 'Sold out'
+          : '$available left';
+  final price = section.price == null || soldOut
+      ? ''
+      : ' · ${section.price!.toStringAsFixed(2)} ${section.currency ?? ""}';
+  final text = TextPainter(
+      text: TextSpan(
+          style: const TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w700,
+              fontSize: 12,
+              shadows: [Shadow(blurRadius: 3, color: Colors.black)]),
+          children: [
+            TextSpan(text: '${map.sectionLabel(section)}\n'),
+            TextSpan(
+                text: '$detail$price',
+                style: TextStyle(
+                    color: selected ? AppColors.orange : Colors.white,
+                    fontSize: 11)),
+          ]),
+      textDirection: direction,
+      textAlign: TextAlign.center,
+      maxLines: 2,
+      ellipsis: '…')
+    ..layout(maxWidth: bounds.width.clamp(90.0, 160.0).toDouble());
+  final fit = math.min(
+      1.0,
+      math.min(
+          bounds.width / (text.width + 12), bounds.height / (text.height + 6)));
+  canvas.save();
+  canvas.translate(center.dx, center.dy);
+  canvas.scale(fit);
+  final rect = Rect.fromCenter(
+      center: Offset.zero, width: text.width + 12, height: text.height + 6);
+  canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, const Radius.circular(7)),
+      Paint()
+        ..color = selected ? const Color(0xE6111111) : const Color(0x78000000));
+  text.paint(canvas, Offset(-text.width / 2, -text.height / 2));
+  text.dispose();
+  canvas.restore();
+}
+
 class _SectionPainter extends CustomPainter {
   _SectionPainter({
     required this.sections,
@@ -132,6 +238,8 @@ class _SectionPainter extends CustomPainter {
     required this.stagePoints,
     required this.scale,
     required this.selectedId,
+    required this.gaQuantities,
+    required this.admissionStock,
     required this.textDirection,
   });
 
@@ -140,15 +248,21 @@ class _SectionPainter extends CustomPainter {
   final List<Offset> stagePoints;
   final double scale;
   final int? selectedId;
+  final Map<int, int> gaQuantities, admissionStock;
   final TextDirection textDirection;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final detailed =
-        map.tables.any((t) => !t.isAccess) && stagePoints.isNotEmpty;
+    final detailed = _hasFurniture(map) && stagePoints.isNotEmpty;
     if (stagePoints.isEmpty) _paintStage(canvas, size);
 
     for (final s in sections) {
+      if (s.isGeneralAdmission) {
+        paintAdmissionArea(
+            canvas, map, s, scale, gaQuantities[s.id] ?? 0, textDirection,
+            focused: s.id == selectedId, stock: admissionStock[s.id]);
+        continue;
+      }
       final path = _pathFor(s);
       final base = _colorOf(s);
       final soldOut = s.available <= 0;
@@ -167,8 +281,7 @@ class _SectionPainter extends CustomPainter {
           ..color = soldOut ? base.withOpacity(0.35) : base,
       );
 
-      if (!detailed || s.isGeneralAdmission)
-        _paintLabel(canvas, s, path, soldOut);
+      if (!detailed) _paintLabel(canvas, s, path, soldOut);
     }
     VenueFurniturePainter(map: map, scale: scale).paint(canvas, size);
   }
@@ -221,11 +334,7 @@ class _SectionPainter extends CustomPainter {
       ),
     );
 
-    final detail = soldOut
-        ? 'Sold out'
-        : s.isGeneralAdmission
-            ? '${s.available} tickets'
-            : '${s.available} seats';
+    final detail = soldOut ? 'Sold out' : '${s.available} seats';
     final price = s.price == null
         ? ''
         : ' · ${s.price!.toStringAsFixed(2)} ${s.currency ?? ''}';
@@ -257,6 +366,8 @@ class _SectionPainter extends CustomPainter {
   @override
   bool shouldRepaint(_SectionPainter old) =>
       old.selectedId != selectedId ||
+      old.gaQuantities != gaQuantities ||
+      old.admissionStock != admissionStock ||
       old.map != map ||
       old.sections != sections ||
       old.scale != scale;
@@ -294,7 +405,7 @@ class VenueFurniturePainter extends CustomPainter {
       canvas.restore();
     }
     final paint = Paint();
-    if (drawSeats && map.tables.any((t) => !t.isAccess) && points.isNotEmpty) {
+    if (drawSeats && _hasFurniture(map) && points.isNotEmpty) {
       final colors = {for (final s in map.sections) s.id: _colorOf(s)};
       for (final seat in map.seats) {
         if (focusedId != null && seat.sectionId == focusedId) continue;
@@ -312,6 +423,7 @@ class VenueFurniturePainter extends CustomPainter {
     }
     paint.color = const Color(0xFFE5E7EB);
     for (final t in map.tables) {
+      if (t.w <= 0 || t.d <= 0) continue;
       final center = Offset(t.x + t.w / 2, t.y + t.d / 2) * scale;
       final rect = Rect.fromCenter(
           center: Offset.zero, width: t.w * scale, height: t.d * scale);
@@ -479,16 +591,19 @@ Color _colorOf(VenueSection s) {
 Color sectionColor(VenueSection s) => _colorOf(s);
 
 class _NoBoundaries extends StatelessWidget {
-  const _NoBoundaries();
+  const _NoBoundaries({required this.hasAdmission});
+  final bool hasAdmission;
 
   @override
-  Widget build(BuildContext context) => const Center(
+  Widget build(BuildContext context) => Center(
         child: Padding(
-          padding: EdgeInsets.all(24),
+          padding: const EdgeInsets.all(24),
           child: Text(
-            'This hall has no section outlines yet.\nPick your seats from the map instead.',
+            hasAdmission
+                ? 'Choose a section above to set your ticket quantity.'
+                : 'This hall has no section outlines yet.',
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.black54),
+            style: const TextStyle(color: Colors.white70),
           ),
         ),
       );

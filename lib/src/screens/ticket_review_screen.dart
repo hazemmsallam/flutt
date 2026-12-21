@@ -64,9 +64,7 @@ class _TicketReviewScreenState extends State<TicketReviewScreen> {
             ? labels(section!.id, section.name)
             : (seat.sectionName?.trim().isNotEmpty == true
                 ? seat.sectionName!
-                : seat.sectionId == null
-                    ? 'Reserved seats'
-                    : 'Section ${seat.sectionId}'),
+                : 'Reserved seats'),
         seat.price
       );
       groups.update(key, (count) => count + 1, ifAbsent: () => 1);
