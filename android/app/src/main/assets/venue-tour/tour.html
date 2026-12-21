@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:">
+<style>
+body{margin:0;background:#211a19;color:#fff4df;font:13px system-ui}
+#scene{position:absolute;inset:0;overflow:hidden}canvas{display:block;width:100%;height:100%}
+nav{display:flex;gap:5px;position:absolute;inset:8px 8px auto;flex-wrap:wrap;pointer-events:none}
+button,select{background:#201912de;color:#fff5dc;max-width:31vw;border:1px solid #ffe7bb66;border-radius:10px;padding:9px;pointer-events:auto;font:inherit}
+button[aria-pressed=true]{background:#8b4716}
+#motion{position:absolute;bottom:10px;right:10px}#motion button{font-size:18px;width:44px;height:44px}
+#status{position:absolute;top:44%;width:100%;text-align:center;pointer-events:none}
+</style>
+<script type="importmap">{"imports":{"three":"/vendor/three/three.module.min.js"}}</script>
+<script src="studio-link.js"></script>
+</head><body>
+<div id="scene"></div>
+<nav><button id="inside3">Inside</button><button id="fit3">Hall</button><button id="top3">Top</button><select id="focus3" aria-label="Focus"></select></nav>
+<select hidden id="finishStyle3"><option value="ballroom">Ballroom</option></select>
+<div id="motion"><button id="out3" aria-label="Back">−</button> <button id="in3" aria-label="Forward">+</button></div>
+<div hidden id="help3"></div><div id="status">Preparing the hall…</div>
+<script src="tour.js"></script>
+</body></html>

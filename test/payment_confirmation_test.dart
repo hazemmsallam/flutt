@@ -5,6 +5,38 @@ import 'package:ticketing_mobile/src/models/booking.dart';
 import 'package:ticketing_mobile/src/screens/payment_confirmation_screen.dart';
 
 void main() {
+  test('missing and blank barcode values use the legacy ticket number', () {
+    for (final value in [null, '', '   ']) {
+      final ticket = AdmissionTicket.fromJson(
+          {'ticketNumber': 'TK-901', 'barcode': value});
+      expect(ticket.barcodePayload, 'TK-901');
+    }
+  });
+
+  testWidgets('ticket prints the ID and encodes the exact external barcode',
+      (tester) async {
+    final payload = '0004 A-b/9'.padRight(47, 'x') + ' ';
+    final booking = Booking.fromJson({
+      'id': 72,
+      'eventName': 'Live Concert',
+      'status': 'CONFIRMED',
+      'quantity': 1,
+      'tickets': [
+        {'ticketNumber': 'TK-901', 'barcode': payload, 'sectionName': 'Floor'},
+      ],
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: PaymentConfirmationScreen(booking: booking),
+    ));
+    await tester.tap(find.text('#TK-901'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ticket ID'), findsOneWidget);
+    expect(find.text('#TK-901'), findsOneWidget);
+    expect(find.text(payload), findsNothing);
+    expect(tester.widget<BarcodeWidget>(find.byType(BarcodeWidget)).data,
+        payload.codeUnits);
+  });
+
   testWidgets('confirmation shows issued seat and general admission tickets',
       (tester) async {
     final booking = Booking.fromJson({

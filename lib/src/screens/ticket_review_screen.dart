@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 
 import '../models/event_summary.dart';
 import '../models/seat_map.dart';
+import '../models/section_labels.dart';
 import 'events_screen.dart' show EventPoster;
 
 const _background = Color(0xFF1C1B20);
@@ -18,15 +19,13 @@ class TicketReviewScreen extends StatefulWidget {
     required this.event,
     required this.seats,
     required this.seatSections,
-    this.gaSection,
-    this.gaQuantity = 0,
+    this.generalAdmission = const {},
   });
 
   final EventSummary event;
   final List<Seat> seats;
   final Map<int, VenueSection> seatSections;
-  final VenueSection? gaSection;
-  final int gaQuantity;
+  final Map<int, int> generalAdmission;
 
   @override
   State<TicketReviewScreen> createState() => _TicketReviewScreenState();
@@ -34,14 +33,15 @@ class TicketReviewScreen extends StatefulWidget {
 
 class _TicketReviewScreenState extends State<TicketReviewScreen> {
   late final _seats = List<Seat>.of(widget.seats);
-  late int _gaQuantity = widget.gaQuantity;
+  late final _ga = Map<int, int>.of(widget.generalAdmission);
+  int get _gaQuantity => _ga.values.fold(0, (a, b) => a + b);
 
   List<int> get _seatIds => _seats.map((seat) => seat.id).toList();
 
   void _editSelection({bool pickAnotherSection = false}) {
     Navigator.pop(context, (
       seatIds: _seatIds,
-      gaQuantity: _gaQuantity,
+      generalAdmission: _ga,
       proceed: false,
       pickAnotherSection: pickAnotherSection
     ));
@@ -50,14 +50,18 @@ class _TicketReviewScreenState extends State<TicketReviewScreen> {
   @override
   Widget build(BuildContext context) {
     final event = widget.event;
-    final ga = widget.gaSection;
+
+    final labels = SectionLabels({
+      for (final section in widget.seatSections.values)
+        section.id: section.name,
+    });
     final groups = <(int?, String, double), int>{};
     for (final seat in _seats) {
       final section = widget.seatSections[seat.sectionId];
       final key = (
         seat.sectionId,
         section?.name.trim().isNotEmpty == true
-            ? section!.name
+            ? labels(section!.id, section.name)
             : (seat.sectionName?.trim().isNotEmpty == true
                 ? seat.sectionName!
                 : seat.sectionId == null
@@ -73,10 +77,17 @@ class _TicketReviewScreenState extends State<TicketReviewScreen> {
                 sum +
                 (widget.seatSections[seat.sectionId]?.serviceFeePerTicket ??
                     1)) +
-        (ga?.serviceFeePerTicket ?? 0) * _gaQuantity;
+        _ga.entries.fold<double>(
+            0,
+            (sum, e) =>
+                sum +
+                widget.seatSections[e.key]!.serviceFeePerTicket * e.value);
     final subtotal = _seats.fold(0.0, (sum, seat) => sum + seat.price) +
-        (ga?.price ?? 0) * _gaQuantity;
-    final currency = event.currency ?? ga?.currency ?? 'JOD';
+        _ga.entries.fold<double>(
+            0,
+            (sum, e) =>
+                sum + (widget.seatSections[e.key]!.price ?? 0) * e.value);
+    final currency = event.currency ?? 'JOD';
     String money(double amount) => '${amount.toStringAsFixed(2)} $currency';
 
     return PopScope(
@@ -168,7 +179,8 @@ class _TicketReviewScreenState extends State<TicketReviewScreen> {
                                       children: [
                                         for (final seat in _seats)
                                           _SeatBadge(
-                                            label: seat.label,
+                                            label: labels.seat(
+                                                seat.sectionId, seat.label),
                                             onRemove: () => setState(
                                                 () => _seats.remove(seat)),
                                           ),
@@ -183,18 +195,25 @@ class _TicketReviewScreenState extends State<TicketReviewScreen> {
                                   const SizedBox(height: 8),
                                   for (final entry in groups.entries)
                                     _TicketLine(
-                                      label:
-                                          '${entry.key.$2} Ã— ${entry.value}',
+                                      label: '${entry.key.$2} × ${entry.value}',
                                       amount: money(entry.key.$3 * entry.value),
                                     ),
-                                  if (ga != null && _gaQuantity > 0)
+                                  for (final entry in _ga.entries)
                                     _TicketLine(
                                       label:
-                                          '${ga.name} Â· General admission Ã— $_gaQuantity',
-                                      amount:
-                                          money((ga.price ?? 0) * _gaQuantity),
-                                      onRemove: () =>
-                                          setState(() => _gaQuantity--),
+                                          '${labels(entry.key, widget.seatSections[entry.key]!.name)} · General admission × ${entry.value}',
+                                      amount: money((widget
+                                                  .seatSections[entry.key]!
+                                                  .price ??
+                                              0) *
+                                          entry.value),
+                                      onRemove: () => setState(() {
+                                        if (entry.value == 1) {
+                                          _ga.remove(entry.key);
+                                        } else {
+                                          _ga[entry.key] = entry.value - 1;
+                                        }
+                                      }),
                                     ),
                                   if (_seats.isNotEmpty || _gaQuantity > 0) ...[
                                     const Divider(color: _divider),
@@ -246,7 +265,7 @@ class _TicketReviewScreenState extends State<TicketReviewScreen> {
                           ? null
                           : () => Navigator.pop(context, (
                                 seatIds: _seatIds,
-                                gaQuantity: _gaQuantity,
+                                generalAdmission: _ga,
                                 proceed: true,
                                 pickAnotherSection: false
                               )),

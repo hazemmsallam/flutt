@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
@@ -6,125 +7,273 @@ import '../models/event_detail.dart';
 import '../models/event_summary.dart';
 import '../models/seat_map.dart';
 import '../theme/app_theme.dart';
-import '../widgets/section_map_view.dart';
+import '../widgets/ticket_plan.dart';
 import 'events_screen.dart';
 import 'seat_map_screen.dart';
 
 class EventDetailScreen extends StatefulWidget {
-  const EventDetailScreen({super.key, required this.event});
+  const EventDetailScreen({super.key, required this.event, this.api});
+  final ApiClient? api;
   final EventSummary event;
   @override
   State<EventDetailScreen> createState() => _EventDetailScreenState();
 }
 
 class _EventDetailScreenState extends State<EventDetailScreen> {
-  final _api = ApiClient();
+  late final _api = widget.api ?? ApiClient();
   late final Future<EventDetail> _detail = _api.eventDetail(widget.event.id);
-  late final Future<SeatMap> _seatMap = _api.seatMap(widget.event.id);
+  late Future<SeatMap> _seatMap = _api.seatMap(widget.event.id);
   bool _expanded = false;
+  final _quantities = <int, int>{};
+  bool _opening = false;
+  bool _refreshing = false;
+  Timer? _poll;
 
   @override
-  Widget build(BuildContext context) {
-    final event = widget.event;
-    final soldOut = event.status == 'SOLD_OUT';
-    return Scaffold(
-      extendBodyBehindAppBar: true,
-      body: Stack(children: [
-        CustomScrollView(slivers: [
-          SliverToBoxAdapter(child: _Hero(event: event)),
-          SliverToBoxAdapter(
-            child: Transform.translate(
-              offset: const Offset(0, -28),
-              child: Container(
-                decoration: const BoxDecoration(
-                    color: AppColors.background,
-                    borderRadius:
-                        BorderRadius.vertical(top: Radius.circular(28))),
-                padding: const EdgeInsets.fromLTRB(20, 24, 20, 120),
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(event.name,
-                          style: const TextStyle(
-                              fontSize: 24,
-                              fontWeight: FontWeight.w900,
-                              height: 1.15)),
-                      const SizedBox(height: 14),
-                      _MetaRow(event: event),
-                      const SizedBox(height: 22),
-                      FutureBuilder<EventDetail>(
-                          future: _detail,
-                          builder: (context, snapshot) {
-                            if (!snapshot.hasData) {
-                              return Text(
-                                  snapshot.hasError
-                                      ? 'Event details are unavailable.'
-                                      : 'Loading details…',
-                                  style:
-                                      const TextStyle(color: AppColors.muted));
-                            }
-                            final detail = snapshot.data!;
-                            final description = detail.description.isEmpty
-                                ? 'More details coming soon.'
-                                : detail.description;
-                            return _About(
-                              text: description,
-                              expanded: _expanded,
-                              onToggle: () =>
-                                  setState(() => _expanded = !_expanded),
-                              pricing: detail.pricing,
-                              seatMap: _seatMap,
-                              onPickSeats: ({int? sectionId}) =>
-                                  Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                          builder: (_) => SeatMapScreen(
-                                              event: event,
-                                              initialSectionId: sectionId))),
-                            );
-                          }),
-                    ]),
-              ),
-            ),
-          ),
-        ]),
-        Positioned(
-            top: MediaQuery.of(context).padding.top + 10,
-            left: 16,
-            right: 16,
-            child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.arrow_back),
-                    color: Colors.white,
-                    iconSize: 24,
-                    onPressed: () => Navigator.of(context).maybePop(),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.local_activity_outlined),
-                    color: Colors.white,
-                    iconSize: 24,
-                    onPressed: () {},
-                  ),
-                ])),
-      ]),
-      bottomNavigationBar: SafeArea(
-          child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
-        child: FilledButton(
-          onPressed: soldOut
-              ? null
-              : () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (_) => SeatMapScreen(event: event))),
-          child: Text(soldOut ? 'Sold out' : 'Select tickets'),
-        ),
-      )),
-    );
+  void initState() {
+    super.initState();
+    _poll = Timer.periodic(const Duration(seconds: 8), (_) => _refresh());
   }
 
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    if (_opening || _refreshing || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    _refreshing = true;
+    try {
+      final fresh = await _api.seatMap(widget.event.id);
+      if (!mounted || _opening || ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      final previous = _quantities.length;
+      setState(() {
+        _quantities.removeWhere(
+            (id, _) => (fresh.sectionById(id)?.available ?? 0) <= 0);
+        _seatMap = Future.value(fresh);
+      });
+      if (previous != _quantities.length) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content:
+                Text('Sold-out sections removed. Check your quantities.')));
+      }
+    } catch (_) {
+      // The server rechecks capacity under lock before issuing a hold.
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  void _adjust(VenueSection section, int value) {
+    if (_opening) return;
+    setState(() {
+      if (value == 0) {
+        _quantities.remove(section.id);
+      } else {
+        _quantities[section.id] = value;
+      }
+    });
+  }
+
+  Future<void> _open(SeatMap map, {bool preview = false}) async {
+    if (_opening) return;
+    setState(() => _opening = true);
+    final quantities = Map<int, int>.of(_quantities);
+    try {
+      final booking = preview
+          ? null
+          : await _api
+              .createBooking(widget.event.id, const [], seatedSections: {
+              for (final s in map.sections)
+                if (!s.isGeneralAdmission && quantities.containsKey(s.id))
+                  s.id: quantities[s.id]!
+            }, generalAdmission: {
+              for (final s in map.sections)
+                if (s.isGeneralAdmission && quantities.containsKey(s.id))
+                  s.id: quantities[s.id]!
+            });
+      if (!mounted) {
+        if (booking != null) await _api.cancel(booking.id);
+        return;
+      }
+      final completed = await Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+              builder: (_) => SeatMapScreen(
+                  event: widget.event,
+                  api: _api,
+                  initialMap: map,
+                  quantities: preview ? const {} : quantities,
+                  booking: booking)));
+      if (completed == true) _quantities.clear();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _opening = false);
+        await _refresh();
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<SeatMap>(
+      future: _seatMap,
+      builder: (context, snap) {
+        final event = widget.event;
+        final map = snap.data;
+        final count = _quantities.values.fold<int>(0, (a, b) => a + b);
+        final currency = event.currency ?? 'JOD';
+        final soldOut = event.status == 'SOLD_OUT';
+        final limit = map?.maxTicketsPerBooking ?? 0;
+        final ready = map != null &&
+            count <= limit &&
+            !soldOut &&
+            snap.connectionState == ConnectionState.done &&
+            _quantities.entries.every((e) =>
+                map.sectionById(e.key)?.price != null &&
+                (map.sectionById(e.key)?.available ?? 0) >= e.value);
+        return PopScope(
+            canPop: !_opening,
+            child: Scaffold(
+              backgroundColor: planBackground,
+              body: Stack(children: [
+                ListView(padding: EdgeInsets.zero, children: [
+                  _Hero(event: event),
+                  Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 22, 16, 24),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(event.name,
+                                style: const TextStyle(
+                                    fontSize: 23, fontWeight: FontWeight.w800)),
+                            const SizedBox(height: 16),
+                            _MetaRow(event: event),
+                            const SizedBox(height: 16),
+                            FutureBuilder<EventDetail>(
+                                future: _detail,
+                                builder: (context, detail) {
+                                  final text = detail.data?.description ?? '';
+                                  if (text.isEmpty) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  return Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(text,
+                                            maxLines: _expanded ? null : 3,
+                                            overflow: _expanded
+                                                ? null
+                                                : TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                                color: AppColors.muted,
+                                                fontSize: 14,
+                                                height: 1.43)),
+                                        InkWell(
+                                            onTap: () => setState(
+                                                () => _expanded = !_expanded),
+                                            child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        vertical: 6),
+                                                child: Text(
+                                                    _expanded
+                                                        ? 'Show less'
+                                                        : 'More Details',
+                                                    style: const TextStyle(
+                                                        color: ticketOrange)))),
+                                      ]);
+                                }),
+                            const SizedBox(height: 14),
+                            if (map == null) ...[
+                              if (snap.hasError)
+                                Center(
+                                    child: TextButton(
+                                        onPressed: () => setState(() =>
+                                            _seatMap = _api.seatMap(event.id)),
+                                        child: const Text(
+                                            'Unable to load pricing. Retry')))
+                              else
+                                const Center(
+                                    child: CircularProgressIndicator()),
+                            ] else ...[
+                              SizedBox(
+                                  width: double.infinity,
+                                  child: OutlinedButton.icon(
+                                      style: OutlinedButton.styleFrom(
+                                          foregroundColor: Colors.white,
+                                          side: const BorderSide(
+                                              color: Colors.white),
+                                          shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(8))),
+                                      onPressed: _opening
+                                          ? null
+                                          : () => _open(map, preview: true),
+                                      icon: const Icon(Icons.event_seat),
+                                      label:
+                                          const Text('Seating Plan Layout'))),
+                              const SizedBox(height: 18),
+                              if (map.sections.isEmpty)
+                                const Text('No tickets available.'),
+                              for (final s in map.sections)
+                                PriceRow(
+                                    section: s,
+                                    sectionLabel: map.sectionLabel(s),
+                                    quantity: _quantities[s.id] ?? 0,
+                                    canAdd: count < limit && !_opening,
+                                    currency: s.currency ?? currency,
+                                    soldOut: soldOut,
+                                    onChanged: (n) => _adjust(s, n)),
+                              if (limit < 1)
+                                const Text("Booking configuration unavailable.")
+                              else if (count >= limit)
+                                Text('Maximum $limit tickets per booking.',
+                                    style: const TextStyle(
+                                        color: AppColors.muted)),
+                              if (count > 0 &&
+                                  map.sections.any((s) =>
+                                      _quantities.containsKey(s.id) &&
+                                      s.serviceFeePerTicket > 0))
+                                const Text('Total includes service fees.',
+                                    style: TextStyle(
+                                        color: AppColors.muted, fontSize: 12)),
+                              if (count > 0 &&
+                                  !ready &&
+                                  snap.connectionState == ConnectionState.done)
+                                TextButton(
+                                    onPressed: () => setState(() {
+                                          _quantities.clear();
+                                        }),
+                                    child: const Text(
+                                        'Availability changed. Reset quantities')),
+                            ],
+                          ])),
+                ]),
+                Positioned(
+                    left: 8,
+                    top: MediaQuery.paddingOf(context).top + 4,
+                    child: const BackButton(color: Colors.white)),
+              ]),
+              bottomNavigationBar: count == 0 || map == null
+                  ? null
+                  : TicketTotal(
+                      busy: _opening,
+                      total: totalDue(map, _quantities),
+                      currency: currency,
+                      onContinue: ready ? () => _open(map) : null),
+            ));
+      });
 }
 
 /// Hero poster with tagline + category pill overlaid, matching the Figma detail header.
@@ -134,7 +283,7 @@ class _Hero extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-        height: 420,
+        height: MediaQuery.sizeOf(context).width.clamp(300.0, 440.0) * .84,
         width: double.infinity,
         child: Stack(fit: StackFit.expand, children: [
           EventPoster(imageUrl: event.imageUrl),
@@ -180,7 +329,7 @@ class _Hero extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 54,
+                      fontSize: 42,
                       height: 0.95,
                       letterSpacing: 2,
                       fontWeight: FontWeight.w900,
@@ -191,8 +340,8 @@ class _Hero extends StatelessWidget {
               left: 20,
               bottom: 20,
               child: Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 14, vertical: 7),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
                 decoration: BoxDecoration(
                     color: AppColors.orange,
                     borderRadius: BorderRadius.circular(20)),
@@ -206,12 +355,12 @@ class _Hero extends StatelessWidget {
               right: 20,
               bottom: 20,
               child: Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 14, vertical: 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 decoration: BoxDecoration(
                     color: AppColors.orange,
                     borderRadius: BorderRadius.circular(26)),
-                child: Row(mainAxisSize: MainAxisSize.min, children: const [
+                child: const Row(mainAxisSize: MainAxisSize.min, children: [
                   Icon(Icons.ios_share, size: 20, color: Colors.black),
                   SizedBox(width: 14),
                   Icon(Icons.location_on, size: 20, color: Colors.black),
@@ -244,8 +393,7 @@ class _MetaRow extends StatelessWidget {
               style: const TextStyle(
                   color: AppColors.muted, fontWeight: FontWeight.w600))),
       const SizedBox(width: 14),
-      const Icon(Icons.location_on_outlined,
-          size: 16, color: AppColors.orange),
+      const Icon(Icons.location_on_outlined, size: 16, color: AppColors.orange),
       const SizedBox(width: 6),
       Flexible(
           child: Text(venueLine,
@@ -255,161 +403,3 @@ class _MetaRow extends StatelessWidget {
     ]);
   }
 }
-
-/// Description with "More details" / "Show less" toggle plus the pricing list.
-class _About extends StatelessWidget {
-  const _About({
-    required this.text,
-    required this.expanded,
-    required this.onToggle,
-    required this.pricing,
-    required this.seatMap,
-    required this.onPickSeats,
-  });
-  final String text;
-  final bool expanded;
-  final VoidCallback onToggle;
-  final List<EventPrice> pricing;
-  final Future<SeatMap> seatMap;
-  // Opens the seat picker. When sectionId is set the picker opens straight on
-  // that section; otherwise it shows the hall overview.
-  final void Function({int? sectionId}) onPickSeats;
-
-  @override
-  Widget build(BuildContext context) {
-    final maxLines = expanded ? null : 3;
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text(text,
-          maxLines: maxLines,
-          overflow: expanded ? TextOverflow.visible : TextOverflow.ellipsis,
-          style: const TextStyle(
-              color: AppColors.muted, fontSize: 14.5, height: 1.55)),
-      const SizedBox(height: 6),
-      InkWell(
-        onTap: onToggle,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Text(expanded ? 'Show less' : 'More Details',
-              style: const TextStyle(
-                  color: AppColors.orange, fontWeight: FontWeight.w800)),
-        ),
-      ),
-      const SizedBox(height: 22),
-      FutureBuilder<SeatMap>(
-        future: seatMap,
-        builder: (context, snap) {
-          // Match the Figma: show the admin's actual venue layout — section
-          // polygons only, no seats — straight on the dark page background so
-          // the shapes read as the arena from above.
-          final map = snap.data;
-          final aspect = (map == null || map.layoutHeight <= 0)
-              ? 4 / 3
-              : (map.layoutWidth / map.layoutHeight).clamp(0.9, 2.2);
-          return AspectRatio(
-            aspectRatio: aspect.toDouble(),
-            child: !snap.hasData
-                ? Center(
-                    child: Text(
-                        snap.hasError
-                            ? 'Venue layout unavailable.'
-                            : 'Loading venue layout…',
-                        style: const TextStyle(color: AppColors.muted)))
-                : SectionMapView(
-                    map: map!,
-                    onSectionTap: (s) => onPickSeats(sectionId: s.id),
-                  ),
-          );
-        },
-      ),
-      if (pricing.isNotEmpty) ...[
-        const SizedBox(height: 24),
-        const Text('Sections',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
-        const SizedBox(height: 12),
-        LayoutBuilder(builder: (context, constraints) {
-          const gap = 12.0;
-          final width = (constraints.maxWidth - gap) / 2;
-          return Wrap(
-            spacing: gap,
-            runSpacing: gap,
-            children: [
-              for (final (i, price) in pricing.indexed)
-                SizedBox(
-                  width: width,
-                  child: _SectionCard(
-                    name: price.sectionName,
-                    price: price.price,
-                    currency: price.currency ?? 'JOD',
-                    color: _parseColor(price.color) ?? _sectionColor(i),
-                  ),
-                ),
-            ],
-          );
-        }),
-      ],
-    ]);
-  }
-
-  static const List<Color> _palette = [
-    Color(0xFFE05252),
-    Color(0xFF83BE4A),
-    Color(0xFFB58CDC),
-    Color(0xFFEDC94A),
-    Color(0xFF4FB3D9),
-    Color(0xFFEE8A3D),
-  ];
-
-  static Color _sectionColor(int index) => _palette[index % _palette.length];
-
-  /// Parses the admin's `#RRGGBB` colour, so a section renders in the same
-  /// swatch the organiser chose rather than whatever the fallback palette picked.
-  static Color? _parseColor(String? hex) {
-    if (hex == null) return null;
-    final clean = hex.replaceFirst('#', '');
-    if (clean.length != 6) return null;
-    final v = int.tryParse(clean, radix: 16);
-    return v == null ? null : Color(v | 0xFF000000);
-  }
-}
-
-class _SectionCard extends StatelessWidget {
-  const _SectionCard(
-      {required this.name,
-      required this.price,
-      required this.color,
-      required this.currency,
-      this.onTap});
-  final String name;
-  final double price;
-  final Color color;
-  final String currency;
-  final VoidCallback? onTap;
-  @override
-  Widget build(BuildContext context) => InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
-        child: Container(
-        padding: const EdgeInsets.fromLTRB(16, 18, 16, 18),
-        decoration: BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.raised)),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.chair, size: 44, color: color),
-          const SizedBox(height: 10),
-          Text(name,
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style:
-                  const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-          const SizedBox(height: 2),
-          Text('${price.toStringAsFixed(0)} $currency',
-              style: const TextStyle(
-                  color: AppColors.muted,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700)),
-        ]),
-      ));
-}
-

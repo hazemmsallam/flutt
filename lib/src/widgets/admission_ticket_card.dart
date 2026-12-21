@@ -16,7 +16,7 @@ class AdmissionTicketCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final seat = ticket.seatLabel;
-    final section = ticket.sectionName;
+    final section = booking.labels(ticket.sectionId, ticket.sectionName);
     return Material(
       color: Colors.transparent,
       clipBehavior: Clip.antiAlias,

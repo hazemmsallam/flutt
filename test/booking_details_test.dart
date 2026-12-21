@@ -6,6 +6,45 @@ import 'package:ticketing_mobile/src/theme/app_theme.dart';
 import 'package:ticketing_mobile/src/widgets/event_countdown_banner.dart';
 
 void main() {
+  testWidgets(
+      'same-named seated and standing sections stay distinct on tickets and receipt',
+      (tester) async {
+    final booking = Booking.fromJson({
+      'id': 101,
+      'eventName': 'Live',
+      'status': 'CONFIRMED',
+      'quantity': 3,
+      'totalAmount': 44,
+      'seats': [
+        for (final label in ['A1', 'A2'])
+          {'label': label, 'sectionName': 'VIP', 'sectionId': 33, 'price': 20},
+      ],
+      'generalAdmission': [
+        {'sectionName': 'VIP', 'sectionId': 5, 'quantity': 1, 'totalAmount': 4}
+      ],
+      'tickets': [
+        for (final label in ['A1', 'A2'])
+          {
+            'ticketNumber': label,
+            'seatLabel': label,
+            'sectionName': 'VIP',
+            'sectionId': 33
+          },
+        {'ticketNumber': 'GA', 'sectionName': 'VIP', 'sectionId': 5},
+      ]
+    });
+    expect(booking.tickets.first.sectionName, 'VIP');
+    expect(booking.tickets.first.sectionId, 33);
+    await tester.pumpWidget(MaterialApp(
+        theme: buildAppTheme(),
+        home: BookingScreen(bookingId: 101, initial: booking)));
+    expect(find.text('VIP #33'), findsNWidgets(2));
+    expect(find.text('VIP #5'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('44.00 JOD'), 250);
+    expect(find.text('VIP #33  ·  ×2'), findsOneWidget);
+    expect(find.text('VIP #5  ·  ×1'), findsOneWidget);
+  });
+
   testWidgets('mixed booking shows issued tickets and grouped payment details',
       (tester) async {
     final booking = Booking.fromJson({

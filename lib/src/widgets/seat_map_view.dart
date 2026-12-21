@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../models/seat_map.dart';
+import 'section_map_view.dart' show VenueFurniturePainter;
 import '../theme/app_theme.dart';
 import '../theme/seat_colors.dart' show SeatColors;
 
@@ -11,12 +12,14 @@ class SeatMapView extends StatelessWidget {
     super.key,
     required this.seats,
     required this.section,
+    this.map,
     required this.selectedIds,
     required this.onToggle,
   });
 
   final List<Seat> seats;
   final VenueSection section;
+  final SeatMap? map;
   final Set<int> selectedIds;
   final ValueChanged<Seat> onToggle;
 
@@ -36,6 +39,7 @@ class SeatMapView extends StatelessWidget {
       return _SeatMapNavigator(
         seats: seats,
         section: section,
+        map: map,
         viewport: viewport,
         overviewSize: Size(constraints.maxWidth, overviewHeight),
         selectedIds: selectedIds,
@@ -49,6 +53,7 @@ class _SeatMapNavigator extends StatefulWidget {
   const _SeatMapNavigator({
     required this.seats,
     required this.section,
+    this.map,
     required this.viewport,
     required this.overviewSize,
     required this.selectedIds,
@@ -57,6 +62,7 @@ class _SeatMapNavigator extends StatefulWidget {
 
   final List<Seat> seats;
   final VenueSection section;
+  final SeatMap? map;
   final Size viewport;
   final Size overviewSize;
   final Set<int> selectedIds;
@@ -78,6 +84,10 @@ class _SeatMapNavigatorState extends State<_SeatMapNavigator> {
   void initState() {
     super.initState();
     _measure();
+    if (_showHall) {
+      _moveTo(_content.center, 1);
+      return;
+    }
     final sizes = widget.seats.map((seat) => math.min(seat.w, seat.h)).toList()
       ..sort();
     final typicalSeat = sizes[sizes.length ~/ 2] * _fit;
@@ -91,6 +101,7 @@ class _SeatMapNavigatorState extends State<_SeatMapNavigator> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.viewport == widget.viewport &&
         identical(oldWidget.seats, widget.seats) &&
+        identical(oldWidget.map, widget.map) &&
         identical(oldWidget.section, widget.section)) {
       return;
     }
@@ -104,6 +115,8 @@ class _SeatMapNavigatorState extends State<_SeatMapNavigator> {
         (oldScale / _fit).clamp(1.0, _maxZoom));
   }
 
+  bool get _showHall => widget.map?.stagePoints.isNotEmpty ?? false;
+
   void _measure() {
     final points = widget.section.points.toList();
     for (final seat in widget.seats) {
@@ -116,6 +129,12 @@ class _SeatMapNavigatorState extends State<_SeatMapNavigator> {
         height: seat.w * s + seat.h * c,
       );
       points.addAll([footprint.topLeft, footprint.bottomRight]);
+    }
+    if (_showHall) {
+      points.addAll([
+        Offset.zero,
+        Offset(widget.map!.layoutWidth, widget.map!.layoutHeight)
+      ]);
     }
     var bounds = Rect.fromPoints(points.first, points.first);
     for (final point in points.skip(1)) {
@@ -184,6 +203,15 @@ class _SeatMapNavigatorState extends State<_SeatMapNavigator> {
           onPanUpdate: (details) =>
               _jumpToPreview(details.localPosition, previewRect, previewScale),
           child: Stack(fit: StackFit.expand, children: [
+            if (widget.map != null)
+              CustomPaint(
+                painter: VenueFurniturePainter(
+                  map: widget.map!,
+                  focusedId: widget.section.id,
+                  origin: previewRect.topLeft - _bounds.topLeft * previewScale,
+                  scale: previewScale,
+                ),
+              ),
             CustomPaint(
                 painter: _OverviewPainter(
               seats: widget.seats,
@@ -235,6 +263,21 @@ class _SeatMapNavigatorState extends State<_SeatMapNavigator> {
                   size: _canvas,
                   child: Stack(
                     children: [
+                      if (widget.map != null)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: CustomPaint(
+                              key: const ValueKey('seat-map-furniture'),
+                              painter: VenueFurniturePainter(
+                                map: widget.map!,
+                                focusedId: widget.section.id,
+                                origin:
+                                    _content.topLeft - _bounds.topLeft * _fit,
+                                scale: _fit,
+                              ),
+                            ),
+                          ),
+                        ),
                       for (final seat in widget.seats)
                         Positioned(
                           left: _content.left + (seat.x - _bounds.left) * _fit,
@@ -256,6 +299,33 @@ class _SeatMapNavigatorState extends State<_SeatMapNavigator> {
                   ),
                 ),
               ),
+              if (_showHall)
+                Positioned(
+                  top: 4,
+                  right: 4,
+                  child: IconButton.filledTonal(
+                    tooltip: 'Zoom to section / show hall',
+                    icon: const Icon(Icons.zoom_in_map),
+                    onPressed: () {
+                      if (_transform.value.getMaxScaleOnAxis() > 1.01) {
+                        _moveTo(_content.center, 1);
+                        return;
+                      }
+                      final section = widget.section.points;
+                      final rect = section.isEmpty
+                          ? _bounds
+                          : (Path()..addPolygon(section, true)).getBounds();
+                      final zoom = math.min(viewport.width / rect.width,
+                              viewport.height / rect.height) *
+                          .95 /
+                          _fit;
+                      _moveTo(
+                          _content.topLeft +
+                              (rect.center - _bounds.topLeft) * _fit,
+                          zoom.clamp(1.0, _maxZoom));
+                    },
+                  ),
+                ),
               const IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(

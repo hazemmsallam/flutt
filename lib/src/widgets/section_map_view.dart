@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../models/seat_map.dart';
+import 'polygon_label.dart';
 
 /// The venue seen as *sections* rather than seats — the first thing a customer meets
 /// after picking an event.
@@ -31,11 +32,13 @@ class SectionMapView extends StatelessWidget {
   Widget build(BuildContext context) {
     final drawable = map.sections.where((s) => s.hasBoundary).toList();
 
-    if (drawable.isEmpty) {
+    if (drawable.isEmpty && map.stagePoints.isEmpty && map.tables.isEmpty) {
       return const _NoBoundaries();
     }
 
-    return LayoutBuilder(
+    final detailed =
+        map.tables.any((t) => !t.isAccess) && map.stagePoints.isNotEmpty;
+    final layout = LayoutBuilder(
       builder: (context, constraints) {
         // Fit the whole hall in view — this is an overview, so it should never need panning
         // to understand. Seats get the zoomable treatment once you're inside a section.
@@ -66,7 +69,8 @@ class SectionMapView extends StatelessWidget {
               child: CustomPaint(
                 painter: _SectionPainter(
                   sections: drawable,
-                  tables: map.tables,
+                  map: map,
+                  stagePoints: map.stagePoints,
                   scale: scale,
                   selectedId: selectedSectionId,
                   textDirection: Directionality.of(context),
@@ -78,6 +82,28 @@ class SectionMapView extends StatelessWidget {
         );
       },
     );
+    if (!detailed) return layout;
+    return Column(children: [
+      Expanded(child: layout),
+      SizedBox(
+        height: 40,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: drawable.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 8),
+          itemBuilder: (context, i) {
+            final s = drawable[i];
+            return TextButton.icon(
+              onPressed: () => onSectionTap(s),
+              icon: Icon(Icons.circle, size: 11, color: _colorOf(s)),
+              label: Text(
+                  '${map.sectionLabel(s)} · ${s.available > 0 ? s.price?.toStringAsFixed(2) ?? s.available : "Sold out"}${s.available > 0 && s.price != null ? " JOD" : ""}',
+                  style: const TextStyle(color: Colors.white, fontSize: 12)),
+            );
+          },
+        ),
+      ),
+    ]);
   }
 }
 
@@ -102,35 +128,25 @@ bool sectionContains(List<Offset> polygon, Offset p) {
 class _SectionPainter extends CustomPainter {
   _SectionPainter({
     required this.sections,
-    required this.tables,
+    required this.map,
+    required this.stagePoints,
     required this.scale,
     required this.selectedId,
     required this.textDirection,
   });
 
   final List<VenueSection> sections;
-  final List<VenueTable> tables;
+  final SeatMap map;
+  final List<Offset> stagePoints;
   final double scale;
   final int? selectedId;
   final TextDirection textDirection;
 
   @override
   void paint(Canvas canvas, Size size) {
-    _paintStage(canvas, size);
-
-    // Tables are context, not targets — draw them faintly beneath the sections.
-    final tablePaint = Paint()..color = const Color(0x33A5744A);
-    for (final t in tables) {
-      final rect = Rect.fromLTWH(t.x * scale, t.y * scale, t.w * scale, t.d * scale);
-      if (t.shape == TableShape.circle) {
-        canvas.drawOval(rect, tablePaint);
-      } else {
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(rect, Radius.circular(3 * scale)),
-          tablePaint,
-        );
-      }
-    }
+    final detailed =
+        map.tables.any((t) => !t.isAccess) && stagePoints.isNotEmpty;
+    if (stagePoints.isEmpty) _paintStage(canvas, size);
 
     for (final s in sections) {
       final path = _pathFor(s);
@@ -140,7 +156,8 @@ class _SectionPainter extends CustomPainter {
 
       canvas.drawPath(
         path,
-        Paint()..color = base.withOpacity(soldOut ? 0.10 : (selected ? 0.42 : 0.26)),
+        Paint()
+          ..color = base.withOpacity(soldOut ? 0.10 : (selected ? 0.42 : 0.26)),
       );
       canvas.drawPath(
         path,
@@ -150,31 +167,35 @@ class _SectionPainter extends CustomPainter {
           ..color = soldOut ? base.withOpacity(0.35) : base,
       );
 
-      _paintLabel(canvas, s, path, soldOut);
+      if (!detailed || s.isGeneralAdmission)
+        _paintLabel(canvas, s, path, soldOut);
     }
+    VenueFurniturePainter(map: map, scale: scale).paint(canvas, size);
   }
 
   void _paintStage(Canvas canvas, Size size) {
-    final rect = Rect.fromLTWH(size.width * 0.2, 14 * scale, size.width * 0.6, 34 * scale);
+    final rect = Rect.fromLTWH(
+        size.width * 0.2, 14 * scale, size.width * 0.6, 34 * scale);
     canvas.drawRRect(
       RRect.fromRectAndRadius(rect, Radius.circular(6 * scale)),
-      Paint()..color = const Color(0xFF1F2430),
+      Paint()..color = const Color(0xFFD9D9D9),
     );
     _text(
       canvas,
-      'STAGE',
+      'Stage',
       rect.center,
       TextStyle(
-        color: Colors.white,
+        color: Colors.black,
         fontSize: math.max(9, 12 * scale),
         fontWeight: FontWeight.w800,
-        letterSpacing: 2,
+        letterSpacing: 0,
       ),
     );
   }
 
   Path _pathFor(VenueSection s) {
-    final path = Path()..moveTo(s.points.first.dx * scale, s.points.first.dy * scale);
+    final path = Path()
+      ..moveTo(s.points.first.dx * scale, s.points.first.dy * scale);
     for (final p in s.points.skip(1)) {
       path.lineTo(p.dx * scale, p.dy * scale);
     }
@@ -183,12 +204,14 @@ class _SectionPainter extends CustomPainter {
 
   /// Name, then the line that actually decides the tap: seats left, or tickets left.
   void _paintLabel(Canvas canvas, VenueSection s, Path path, bool soldOut) {
-    final c = path.getBounds().center;
+    final center = path.getBounds().center;
+    final c =
+        path.contains(center) ? center : polygonLabelPoint(s.points) * scale;
     const onDark = Colors.white;
 
     _text(
       canvas,
-      s.name,
+      map.sectionLabel(s),
       c.translate(0, -10),
       TextStyle(
         color: onDark,
@@ -203,7 +226,9 @@ class _SectionPainter extends CustomPainter {
         : s.isGeneralAdmission
             ? '${s.available} tickets'
             : '${s.available} seats';
-    final price = s.price == null ? '' : ' · ${s.price!.toStringAsFixed(2)} ${s.currency ?? ''}';
+    final price = s.price == null
+        ? ''
+        : ' · ${s.price!.toStringAsFixed(2)} ${s.currency ?? ''}';
 
     _text(
       canvas,
@@ -231,7 +256,202 @@ class _SectionPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_SectionPainter old) =>
-      old.selectedId != selectedId || old.sections != sections || old.scale != scale;
+      old.selectedId != selectedId ||
+      old.map != map ||
+      old.sections != sections ||
+      old.scale != scale;
+}
+
+/// Non-interactive context shared by the hall, section picker and mini-map.
+class VenueFurniturePainter extends CustomPainter {
+  const VenueFurniturePainter({
+    required this.map,
+    required this.scale,
+    this.origin = Offset.zero,
+    this.focusedId,
+    this.drawSeats = true,
+  });
+
+  final SeatMap map;
+  final double scale;
+  final Offset origin;
+  final int? focusedId;
+  final bool drawSeats;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.translate(origin.dx, origin.dy);
+    final points = map.stagePoints;
+    if (points.length >= 3) {
+      final path = Path()
+        ..addPolygon(points.map((p) => p * scale).toList(), true);
+      canvas.drawPath(path, Paint()..color = const Color(0xFFD9D9D9));
+      canvas.save();
+      canvas.clipPath(path);
+      _label(canvas, 'Stage', polygonLabelPoint(points) * scale,
+          math.min(13.0, path.getBounds().width / 5));
+      canvas.restore();
+    }
+    final paint = Paint();
+    if (drawSeats && map.tables.any((t) => !t.isAccess) && points.isNotEmpty) {
+      final colors = {for (final s in map.sections) s.id: _colorOf(s)};
+      for (final seat in map.seats) {
+        if (focusedId != null && seat.sectionId == focusedId) continue;
+        paint.color = focusedId != null
+            ? const Color(0xFF555861)
+            : seat.selectable
+                ? colors[seat.sectionId] ?? Colors.white
+                : const Color(0xFF80838A);
+        canvas.drawCircle(
+          Offset(seat.x + seat.w / 2, seat.y + seat.h / 2) * scale,
+          math.min(seat.w, seat.h) * scale * .47,
+          paint,
+        );
+      }
+    }
+    paint.color = const Color(0xFFE5E7EB);
+    for (final t in map.tables) {
+      final center = Offset(t.x + t.w / 2, t.y + t.d / 2) * scale;
+      final rect = Rect.fromCenter(
+          center: Offset.zero, width: t.w * scale, height: t.d * scale);
+      canvas.save();
+      canvas.translate(center.dx, center.dy);
+      canvas.rotate(t.rotation * math.pi / 180);
+      if (t.isAccess) {
+        _access(canvas, t, rect);
+        canvas.restore();
+        continue;
+      }
+      if (t.shape == TableShape.circle) {
+        canvas.drawOval(rect, paint);
+      } else {
+        canvas.drawRRect(
+            RRect.fromRectAndRadius(
+                rect, Radius.circular(rect.shortestSide * .12)),
+            paint);
+      }
+      canvas.restore();
+      final label = t.label;
+      if (label != null && label.isNotEmpty) {
+        _label(
+            canvas,
+            label,
+            center,
+            math.min(rect.shortestSide * .75,
+                rect.shortestSide * 1.5 / label.length));
+      }
+    }
+    canvas.restore();
+  }
+
+  void _access(Canvas canvas, VenueTable item, Rect rect) {
+    if (rect.isEmpty) return;
+    if (item.isGateMarking) {
+      final path = Path();
+      if (item.objectType == 'GATE_RECESS') {
+        path.moveTo(rect.left, rect.top);
+        path.lineTo(rect.left, rect.bottom);
+        path.lineTo(rect.right, rect.bottom);
+        path.lineTo(rect.right, rect.top);
+      } else {
+        path.moveTo(rect.left, 0);
+        path.lineTo(rect.right, 0);
+      }
+      canvas.drawPath(
+          path,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 6.4 * scale
+            ..strokeCap = StrokeCap.square
+            ..color = const Color(0xffcccccc));
+      return;
+    }
+    final text = item.label?.trim() ?? '';
+    final gate = item.objectType == 'GATE';
+    final hasLabel = !gate || text.isNotEmpty;
+    final w = rect.width, h = rect.height;
+    if (gate) {
+      final side = math.min(w, h) * (hasLabel ? .58 : .83);
+      canvas.save();
+      canvas.translate(0, hasLabel ? -h * .19 : 0);
+      canvas.scale(side);
+      final icon = Path()
+        ..moveTo(-.19, -.16)
+        ..lineTo(-.19, -.45)
+        ..lineTo(.4, -.45)
+        ..lineTo(.4, .45)
+        ..lineTo(-.19, .45)
+        ..lineTo(-.19, .16)
+        ..moveTo(-.5, 0)
+        ..lineTo(.12, 0)
+        ..moveTo(-.06, -.18)
+        ..lineTo(.12, 0)
+        ..lineTo(-.06, .18);
+      canvas.drawPath(
+          icon,
+          Paint()
+            ..color = const Color(0xffcbd5e1)
+            ..style = PaintingStyle.stroke
+            ..strokeJoin = StrokeJoin.round
+            ..strokeCap = StrokeCap.round
+            ..strokeWidth = .075);
+      canvas.restore();
+    }
+    if (!hasLabel) return;
+    final label = text.isEmpty ? 'Entrance' : text;
+    final name = label
+        .replaceFirst(RegExp(r'^Entrance\s+', caseSensitive: false), '')
+        .toLowerCase();
+    final matching = map.sections.where((s) =>
+        s.name.toLowerCase() == name ||
+        s.name.toLowerCase().startsWith('$name '));
+    final color = matching.length != 1
+        ? const Color(0xff98ddb2)
+        : Color.lerp(sectionColor(matching.first), Colors.white, .32)!;
+    final tp = TextPainter(
+        text: TextSpan(
+            text: label,
+            style: TextStyle(
+                fontFamily: "Roboto",
+                color: color,
+                fontSize: 40,
+                fontWeight: FontWeight.w600)),
+        maxLines: 1,
+        textDirection: TextDirection.ltr)
+      ..layout();
+    final fit = math.min(w / tp.width, h * (gate ? .38 : .94) / tp.height);
+    canvas.save();
+    canvas.translate(0, gate ? h * .31 : 0);
+    canvas.scale(fit);
+    tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
+    canvas.restore();
+    tp.dispose();
+  }
+
+  void _label(Canvas canvas, String text, Offset center, double size) {
+    if (size < 3) return;
+    final tp = TextPainter(
+      text: TextSpan(
+          text: text,
+          style: TextStyle(
+              fontSize: size,
+              fontFamily: "Roboto",
+              fontWeight: FontWeight.w800,
+              color: Colors.black)),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, center - Offset(tp.width / 2, tp.height / 2));
+    tp.dispose();
+  }
+
+  @override
+  bool shouldRepaint(VenueFurniturePainter old) =>
+      old.map != map ||
+      old.scale != scale ||
+      old.origin != origin ||
+      old.focusedId != focusedId ||
+      old.drawSeats != drawSeats;
 }
 
 /// Parses the admin's `#RRGGBB`, falling back to a stable colour derived from the section id
@@ -243,8 +463,14 @@ Color _colorOf(VenueSection s) {
     if (value != null) return Color(value | 0xFF000000);
   }
   const fallback = [
-    Color(0xFF2E75DC), Color(0xFF9A5CF5), Color(0xFF23A094), Color(0xFFE0803B),
-    Color(0xFFD8574F), Color(0xFF3FA34D), Color(0xFFB4497E), Color(0xFF5C6BC0),
+    Color(0xFF2E75DC),
+    Color(0xFF9A5CF5),
+    Color(0xFF23A094),
+    Color(0xFFE0803B),
+    Color(0xFFD8574F),
+    Color(0xFF3FA34D),
+    Color(0xFFB4497E),
+    Color(0xFF5C6BC0),
   ];
   return fallback[s.id % fallback.length];
 }

@@ -1,5 +1,7 @@
 import 'dart:ui' show Offset;
 
+import 'section_labels.dart';
+
 /// Live seat map for an event — the payload from GET /api/events/{id}/seats.
 ///
 /// Coordinates are in the same logical-pixel space the admin editor uses: a
@@ -13,6 +15,11 @@ class SeatMap {
     required this.hallName,
     required this.layoutWidth,
     required this.layoutHeight,
+    this.maxTicketsPerBooking,
+    this.seatMap3d = false,
+    this.viewerUrl,
+    this.viewerVersion,
+    this.venueStyle = 'GOLD-GOLD',
     required this.totalSeats,
     required this.availableCount,
     required this.reservedCount,
@@ -20,12 +27,18 @@ class SeatMap {
     required this.seats,
     required this.tables,
     required this.sections,
+    this.stagePoints = const [],
   });
 
   final int eventId;
   final String hallName;
   final double layoutWidth;
   final double layoutHeight;
+  final int? maxTicketsPerBooking;
+  final bool seatMap3d;
+  final String? viewerUrl;
+  final int? viewerVersion;
+  final String venueStyle;
   final int totalSeats;
   final int availableCount;
   final int reservedCount;
@@ -37,12 +50,38 @@ class SeatMap {
 
   /// First-class sections with dynamic name/price/mode/geometry and live availability.
   final List<VenueSection> sections;
+  late final labels = SectionLabels({for (final s in sections) s.id: s.name});
+
+  String sectionLabel(VenueSection s) => labels(s.id, s.name);
+  String seatSectionLabel(Seat seat) => labels(seat.sectionId,
+      sectionById(seat.sectionId)?.name ?? seat.sectionName ?? '');
+
+  /// Non-bookable outline in hall pixels. Empty uses the legacy stage.
+  final List<Offset> stagePoints;
+
+  static List<Offset> _stagePoints(Object? raw) {
+    if (raw is! List || raw.length < 3 || raw.length > 512) return const [];
+    final points = <Offset>[];
+    for (final item in raw) {
+      if (item is! Map) return const [];
+      final x = item['x'], y = item['y'];
+      if (x is! num || y is! num || !x.isFinite || !y.isFinite) return const [];
+      points.add(Offset(x.toDouble(), y.toDouble()));
+    }
+    return List.unmodifiable(points);
+  }
 
   factory SeatMap.fromJson(Map<String, dynamic> j) => SeatMap(
         eventId: j['eventId'] as int,
+        seatMap3d: j['seatMap3d'] == true,
+        viewerUrl: j['viewerUrl'] is String ? j['viewerUrl'] as String : null,
+        viewerVersion:
+            j['viewerVersion'] is int ? j['viewerVersion'] as int : null,
+        venueStyle: j['venueStyle'] as String? ?? 'GOLD-GOLD',
         hallName: (j['hallName'] ?? '') as String,
         layoutWidth: _d(j['layoutWidth'], 900),
         layoutHeight: _d(j['layoutHeight'], 600),
+        maxTicketsPerBooking: j['maxTicketsPerBooking'] as int?,
         totalSeats: (j['totalSeats'] ?? 0) as int,
         availableCount: (j['availableCount'] ?? 0) as int,
         reservedCount: (j['reservedCount'] ?? 0) as int,
@@ -53,6 +92,7 @@ class SeatMap {
         tables: ((j['layoutObjects'] as List?) ?? const [])
             .map((e) => VenueTable.fromJson(e as Map<String, dynamic>))
             .toList(),
+        stagePoints: _stagePoints(j['stagePoints']),
         sections: ((j['sections'] as List?) ?? const [])
             .map((e) => VenueSection.fromJson(e as Map<String, dynamic>))
             .toList(),
@@ -153,6 +193,9 @@ TableShape tableShapeOf(String? s) {
 /// the admin editor stores: [z] elevation off the floor and physical [height].
 class VenueTable {
   VenueTable({
+    this.objectType = "TABLE",
+    this.viewerShape,
+    this.viewerData,
     required this.id,
     required this.shape,
     required this.label,
@@ -166,6 +209,14 @@ class VenueTable {
   });
 
   final int? id;
+  final String objectType;
+  // Preserve future visual variants without changing the bundled fallback enum.
+  final String? viewerShape;
+  final Map<String, dynamic>? viewerData;
+  bool get isGateMarking =>
+      objectType == 'GATE_LINE' || objectType == 'GATE_RECESS';
+  bool get isAccess =>
+      isGateMarking || objectType == 'GATE' || objectType == 'ENTRANCE';
   final TableShape shape;
   final String? label;
   final double x;
@@ -178,7 +229,12 @@ class VenueTable {
 
   factory VenueTable.fromJson(Map<String, dynamic> j) => VenueTable(
         id: j['id'] as int?,
+        objectType: j['objectType'] as String? ?? 'TABLE',
         shape: tableShapeOf(j['shape'] as String?),
+        viewerShape: j['shape'] as String?,
+        viewerData: j['viewerData'] is Map<String, dynamic>
+            ? j['viewerData'] as Map<String, dynamic>
+            : null,
         label: j['label'] as String?,
         x: _d(j['layoutX'], 0),
         y: _d(j['layoutY'], 0),
@@ -218,6 +274,7 @@ SeatType seatTypeOf(String? s) {
 
 class Seat {
   Seat({
+    this.seatNumber,
     required this.id,
     required this.label,
     required this.type,
@@ -227,6 +284,7 @@ class Seat {
     required this.h,
     required this.rotation,
     required this.sectionName,
+    this.rowLabel,
     required this.sectionId,
     required this.price,
     required this.status,
@@ -235,12 +293,14 @@ class Seat {
   final int id;
   final String label;
   final SeatType type;
+  final int? seatNumber;
   final double x;
   final double y;
   final double w;
   final double h;
   final double rotation; // degrees
   final String? sectionName;
+  final String? rowLabel;
   final int? sectionId;
   final double price;
   final SeatStatus status;
@@ -249,6 +309,7 @@ class Seat {
 
   factory Seat.fromJson(Map<String, dynamic> j) => Seat(
         id: j['seatId'] as int,
+        seatNumber: j['seatNumber'] as int?,
         label: (j['label'] ?? '') as String,
         type: seatTypeOf(j['seatType'] as String?),
         x: _d(j['layoutX'], 0),
@@ -257,6 +318,7 @@ class Seat {
         h: _d(j['layoutHeight'], 38),
         rotation: _d(j['rotationDegrees'], 0),
         sectionName: j['sectionName'] as String?,
+        rowLabel: j['rowLabel']?.toString(),
         sectionId: j['sectionId'] as int?,
         price: _d(j['price'], 0),
         status: _status(j['status'] as String?),

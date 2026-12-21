@@ -110,7 +110,7 @@ class _BookingScreenState extends State<BookingScreen> {
                         ListTile(
                           dense: true,
                           leading: const Icon(Icons.event_seat, size: 20),
-                          title: Text('${s.sectionName} · ${s.label}'),
+                          title: Text('${b.labels(s.sectionId, s.sectionName)} · ${s.label}'),
                           trailing: Text(
                               '${s.price.toStringAsFixed(2)} ${s.currency}'),
                         ),
@@ -118,7 +118,7 @@ class _BookingScreenState extends State<BookingScreen> {
                         ListTile(
                           dense: true,
                           leading: const Icon(Icons.groups_outlined, size: 20),
-                          title: Text(ga.sectionName),
+                          title: Text(b.labels(ga.sectionId, ga.sectionName)),
                           subtitle: Text(
                               '${ga.quantity} general admission ticket${ga.quantity == 1 ? '' : 's'}'),
                           trailing: Text(
@@ -303,7 +303,7 @@ class _PaymentDetails extends StatelessWidget {
       final key = id ?? name;
       final previous = sections[key];
       sections[key] = (
-        name: name,
+        name: booking.labels(id, name),
         quantity: (previous?.quantity ?? 0) + quantity,
         amount: (previous?.amount ?? 0) + amount,
       );

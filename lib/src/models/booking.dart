@@ -1,3 +1,5 @@
+import 'section_labels.dart';
+
 /// A hold/booking (BookingResponse) and its seats.
 class Booking {
   Booking({
@@ -31,6 +33,12 @@ class Booking {
   final List<BookingSeat> seats;
   final List<BookingGa> generalAdmission;
   final List<AdmissionTicket> tickets;
+
+  late final labels = SectionLabels({
+    for (final t in tickets) t.sectionId: t.sectionName,
+    for (final s in seats) s.sectionId: s.sectionName,
+    for (final g in generalAdmission) g.sectionId: g.sectionName,
+  });
 
   bool get isPending => status == 'PENDING_PAYMENT' || status == 'PENDING';
   bool get isConfirmed => status == 'CONFIRMED';
@@ -69,15 +77,30 @@ class Booking {
 
 class AdmissionTicket {
   const AdmissionTicket(
-      {required this.number, required this.sectionName, this.seatLabel});
+      {required this.number,
+      this.barcode,
+      required this.sectionName,
+      this.sectionId,
+      this.seatLabel});
 
   final String number;
+  final String? barcode;
+
+  /// Keep the exact external value, including meaningful spaces and leading zeroes.
+  String get barcodePayload {
+    final value = barcode;
+    return value == null || value.trim().isEmpty ? number : value;
+  }
+
+  final int? sectionId;
   final String sectionName;
   final String? seatLabel;
 
   factory AdmissionTicket.fromJson(Map<String, dynamic> json) =>
       AdmissionTicket(
         number: json['ticketNumber'] as String,
+        barcode: json['barcode'] as String?,
+        sectionId: json['sectionId'] as int?,
         sectionName: json['sectionName'] as String? ?? '',
         seatLabel: json['seatLabel'] as String?,
       );
@@ -85,12 +108,14 @@ class AdmissionTicket {
 
 class BookingSeat {
   BookingSeat(
-      {required this.label,
+      {this.seatId,
+      required this.label,
       this.sectionId,
       required this.sectionName,
       required this.price,
       required this.currency});
 
+  final int? seatId;
   final String label;
   final int? sectionId;
   final String sectionName;
@@ -98,6 +123,7 @@ class BookingSeat {
   final String currency;
 
   factory BookingSeat.fromJson(Map<String, dynamic> j) => BookingSeat(
+        seatId: j['seatId'] as int?,
         label: (j['label'] ?? '') as String,
         sectionId: j['sectionId'] as int?,
         sectionName: (j['sectionName'] ?? '') as String,

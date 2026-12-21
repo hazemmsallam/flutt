@@ -1,669 +1,598 @@
 import 'dart:async';
-
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
-
 import '../api/api_client.dart';
 import '../models/event_summary.dart';
 import '../models/seat_map.dart';
-import '../widgets/seat_map_view.dart';
-import '../widgets/section_map_view.dart';
 import '../models/booking.dart';
+import '../widgets/countdown.dart';
+import '../widgets/dynamic_venue.dart';
+import '../widgets/ticket_plan.dart';
+import '../widgets/venue_3d_view.dart';
+import '../widgets/section_map_view.dart' show sectionColor, SectionMapView;
 import 'payment_confirmation_screen.dart';
 import 'payment_methods_screen.dart';
-import 'ticket_review_screen.dart';
-import '../theme/app_theme.dart';
 
 class SeatMapScreen extends StatefulWidget {
-  const SeatMapScreen({super.key, required this.event, this.initialSectionId});
+  const SeatMapScreen(
+      {super.key,
+      required this.event,
+      required this.initialMap,
+      required this.api,
+      required this.quantities,
+      this.booking});
   final EventSummary event;
-
-  /// When set, the screen opens directly on this section's seat picker so a
-  /// customer who already tapped a section on the detail screen is not asked
-  /// to pick one again.
-  final int? initialSectionId;
-
+  final SeatMap initialMap;
+  final ApiClient api;
+  final Map<int, int> quantities;
+  final Booking? booking;
   @override
   State<SeatMapScreen> createState() => _SeatMapScreenState();
 }
 
 class _SeatMapScreenState extends State<SeatMapScreen> {
-  final _api = ApiClient();
-  SeatMap? _map;
-  Object? _error;
-  final _selected = <int>{};
+  late SeatMap _map = widget.initialMap;
+  late Booking? _booking = widget.booking;
+  late Set<int> _held = _ids(_booking);
+  late final Set<int> _selected = Set.of(_held);
   Timer? _poll;
-  bool _holding = false;
-  bool _reviewing = false;
+  final _view = TransformationController();
+  final _viewport = GlobalKey();
+  final _remote = GlobalKey<DynamicVenueState>();
+  bool _full = false;
+  void _focusTable(Rect rect) {
+    final size = _viewport.currentContext?.size;
+    if (size == null || rect.isEmpty) return;
+    final fit = math.min(
+        size.width / (rect.width * 1.45), size.height / (rect.height * 3.35));
+    _zoom(math.max(1.0, fit / _view.value.getMaxScaleOnAxis()),
+        target: rect.center);
+  }
 
-  // A seated selection and one general-admission section can share a booking.
-  int? _gaSectionId;
-  int _gaQty = 1;
+  void _zoom(double factor, {Offset? target}) {
+    if (target == null &&
+        (_remote.currentState?.camera(factor > 1 ? 'zoomIn' : 'zoomOut') ??
+            false)) {
+      return;
+    }
+    final size = _viewport.currentContext?.size;
+    if (size == null) return;
+    final center = size.center(Offset.zero);
+    final point = target ?? _view.toScene(center);
+    final scale =
+        (_view.value.getMaxScaleOnAxis() * factor).clamp(1.0, 32.0).toDouble();
+    final offset = center - point * scale;
+    _view.value = Matrix4.identity()
+      ..setEntry(0, 0, scale)
+      ..setEntry(1, 1, scale)
+      ..setEntry(
+          0, 3, offset.dx.clamp(size.width * (1 - scale), 0.0).toDouble())
+      ..setEntry(
+          1, 3, offset.dy.clamp(size.height * (1 - scale), 0.0).toDouble());
+  }
 
-  /// The seated section the customer drilled into, if any. Null means we're showing the
-  /// section overview — the customer picks an area before they pick a seat.
-  int? _focusedSectionId;
+  void _expand() {
+    _view.value = Matrix4.identity();
+    setState(() => _full = !_full);
+  }
+
+  bool _busy = false, _loading = false, _ended = false;
+
+  Set<int> _ids(Booking? booking) =>
+      booking?.seats.map((s) => s.seatId).whereType<int>().toSet() ?? <int>{};
+  bool get _expired =>
+      _ended || (_booking?.expiresAt?.isAfter(DateTime.now()) == false);
+  Map<int, int> get _ga => {
+        for (final section in _map.sections)
+          if (section.isGeneralAdmission &&
+              widget.quantities.containsKey(section.id))
+            section.id: widget.quantities[section.id]!
+      };
+  Map<int, int> get _counts {
+    final counts = _ga;
+    for (final seat in _map.seats) {
+      final sectionId = seat.sectionId;
+      if (sectionId != null && _selected.contains(seat.id)) {
+        counts.update(sectionId, (n) => n + 1, ifAbsent: () => 1);
+      }
+    }
+    return counts;
+  }
+
+  int get _limit => _map.maxTicketsPerBooking ?? 0;
+  int get _count => _selected.length + _ga.values.fold<int>(0, (a, b) => a + b);
+  bool get _complete => !_expired && _count > 0 && _count <= _limit;
+  bool get _changed =>
+      _held.length != _selected.length || !_held.containsAll(_selected);
 
   @override
   void initState() {
     super.initState();
-    _load();
-    // Live refresh: the seat map is the endpoint the app polls for near real-time status.
-    _poll =
-        Timer.periodic(const Duration(seconds: 8), (_) => _load(silent: true));
+    _poll = Timer.periodic(const Duration(seconds: 8), (_) => _refresh());
+    _refresh();
   }
 
   @override
   void dispose() {
     _poll?.cancel();
+    _view.dispose();
     super.dispose();
   }
 
-  Future<void> _load({bool silent = false}) async {
+  Future<void> _refresh() async {
+    if (_busy || _loading || _expired) return;
+    _loading = true;
+    final booking = _booking;
     try {
-      final map = await _api.seatMap(widget.event.id);
-      if (!mounted) return;
-      // First successful load: honour initialSectionId. If the deep-linked
-      // section is GA, open its quantity sheet instead of a seat picker.
-      VenueSection? openGa;
-      if (_map == null && widget.initialSectionId != null) {
-        final s = map.sectionById(widget.initialSectionId);
-        if (s != null) {
-          if (s.isGeneralAdmission) {
-            openGa = s;
-          } else {
-            _focusedSectionId = s.id;
-          }
-        }
-      }
+      final next = await widget.api.seatMap(widget.event.id);
+      if (!mounted || _busy || booking != _booking) return;
+      final before = _selected.length;
+      final available = {
+        for (final s in next.seats)
+          if (s.selectable || _held.contains(s.id)) s.id
+      };
       setState(() {
-        _map = map;
-        _error = null;
-        // Drop any selections that were taken by someone else in the meantime.
-        final live = {for (final s in map.seats) s.id: s};
-        if (_reviewing) return;
-        _selected.removeWhere((id) => live[id]?.selectable != true);
-        // Drop a GA selection whose section vanished or sold out.
-        final section = map.sectionById(_gaSectionId);
-        if (section == null || !section.gaSelectable) {
-          _gaSectionId = null;
-        } else if (_gaQty > section.available) {
-          _gaQty = section.available;
-        }
-        // If the admin deleted the section we were browsing, fall back to the overview.
-        if (_focusedSectionId != null &&
-            map.sectionById(_focusedSectionId) == null) {
-          _focusedSectionId = null;
-        }
+        _map = next;
+        _selected.retainAll(available);
       });
-      if (openGa != null) _askQuantity(openGa);
-    } catch (e) {
-      if (!mounted || silent) return;
-      setState(() => _error = e);
+      if (before != _selected.length) {
+        _snack(
+            'Some replacements are no longer available. Choose another seat.');
+      }
+    } catch (_) {
+      // Retain the last successful snapshot until the next poll.
+    } finally {
+      _loading = false;
     }
   }
 
-  double get _total {
-    final map = _map;
-    if (map == null) return 0;
-    final section = map.sectionById(_gaSectionId);
-    final byId = {for (final s in map.seats) s.id: s};
-    return _selected.fold(
-            0.0,
-            (sum, id) =>
-                sum +
-                (byId[id] == null
-                    ? 0.0
-                    : byId[id]!.price +
-                        (map
-                                .sectionById(byId[id]!.sectionId)
-                                ?.serviceFeePerTicket ??
-                            1))) +
-        (section == null
-            ? 0
-            : ((section.price ?? 0) + section.serviceFeePerTicket) * _gaQty);
-  }
-
-  VenueSection? get _gaSection => _map?.sectionById(_gaSectionId);
-
-  Future<void> _reviewTickets() async {
-    final map = _map;
-    final ga = _gaSection;
-    if (map == null || _holding || _reviewing) return;
-    final seats =
-        map.seats.where((seat) => _selected.contains(seat.id)).toList();
-    if (seats.isEmpty && ga == null) return;
-    if (seats.length + (ga == null ? 0 : _gaQty) > 10) {
-      _snack('Choose up to 10 tickets per booking.');
+  Future<void> _leave() async {
+    if (_busy) return;
+    final booking = _booking;
+    if (booking == null || _expired) {
+      Navigator.pop(context, false);
       return;
     }
-    _reviewing = true;
-    final result = await Navigator.push<
-        ({
-          List<int> seatIds,
-          int gaQuantity,
-          bool proceed,
-          bool pickAnotherSection
-        })>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => TicketReviewScreen(
-          event: widget.event,
-          seats: seats,
-          seatSections: {
-            for (final section in map.sections) section.id: section
-          },
-          gaSection: ga,
-          gaQuantity: ga == null ? 0 : _gaQty,
-        ),
-      ),
-    );
-    if (!mounted) return;
-    _reviewing = false;
-    if (result == null) return;
-    setState(() {
-      _selected
-        ..clear()
-        ..addAll(result.seatIds);
-      _gaSectionId = result.gaQuantity > 0 ? ga?.id : null;
-      _gaQty = result.gaQuantity > 0 ? result.gaQuantity : 1;
-      if (result.pickAnotherSection) _focusedSectionId = null;
-    });
-    if (result.proceed) {
-      await _hold(result.gaQuantity > 0 ? ga : null);
-    } else {
-      await _load(silent: true);
-    }
-  }
-
-  Future<void> _hold(VenueSection? section) async {
-    if (_holding) return;
-    if (_selected.isEmpty && section == null) return;
-    if (_selected.length + (section == null ? 0 : _gaQty) > 10) {
-      _snack('Choose up to 10 tickets per booking.');
-      return;
-    }
-    setState(() => _holding = true);
+    setState(() => _busy = true);
     try {
-      final booking = await _api.createBooking(
-          widget.event.id, _selected.toList(),
-          generalAdmission: section == null ? const {} : {section.id: _gaQty});
+      await widget.api.cancel(booking.id);
+      if (mounted) Navigator.pop(context, false);
+    } catch (e) {
       if (!mounted) return;
+      setState(() => _busy = false);
+      _snack('Could not release the hold. Please retry.');
+    }
+  }
+
+  Future<void> _continue() async {
+    if (_busy || !_complete) return;
+    setState(() => _busy = true);
+    try {
+      var booking = _booking;
+      if (booking == null) {
+        booking = await widget.api.createBooking(
+            widget.event.id, _selected.toList(),
+            generalAdmission: _ga);
+        if (!mounted) {
+          await widget.api.cancel(booking.id);
+          return;
+        }
+        _booking = booking;
+        _held = _ids(booking);
+        setState(() {});
+      } else if (_changed) {
+        booking =
+            await widget.api.changeItems(booking.id, _selected.toList(), _ga);
+        if (!mounted) return;
+        _booking = booking;
+        _held = _ids(booking);
+      }
+      if (!booking.isPending || _expired) {
+        _ended = true;
+        return;
+      }
+      final pending = booking;
       final paid = await Navigator.push<Booking>(
-        context,
-        MaterialPageRoute(
-            builder: (_) => PaymentMethodsScreen(booking: booking)),
-      );
-      if (!mounted) return;
-      if (paid != null) {
-        await Navigator.push<void>(
           context,
           MaterialPageRoute(
-              builder: (_) => PaymentConfirmationScreen(booking: paid)),
-        );
-        if (!mounted) return;
-      }
-      setState(() {
-        _selected.clear();
-        _gaSectionId = null;
-        _gaQty = 1;
-      });
-      _load(silent: true);
-    } on ApiException catch (e) {
-      _snack(e.message);
-      _load(silent: true); // someone likely grabbed a seat — refresh
+              builder: (_) => PaymentMethodsScreen(booking: pending)));
+      if (!mounted || paid == null) return;
+      _ended = true;
+      await Navigator.push<void>(
+          context,
+          MaterialPageRoute(
+              builder: (_) => PaymentConfirmationScreen(booking: paid)));
+      if (mounted) Navigator.pop(context, true);
     } catch (e) {
-      _snack('$e');
+      if (mounted) _snack(e.toString());
     } finally {
-      if (mounted) setState(() => _holding = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        _refresh();
+      }
     }
   }
 
-  void _snack(String msg) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  void _snack(String text) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+          SnackBar(content: Text(text), duration: const Duration(seconds: 2)));
   }
 
-  void _toggleSeat(Seat seat) => setState(() {
-        if (!_selected.add(seat.id)) _selected.remove(seat.id);
-      });
+  Future<void> _chooseByNumber() async {
+    if (_busy || _expired) return;
+    var search = '';
+    final id = await showModalBottomSheet<int>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: planBackground,
+        builder: (sheet) => StatefulBuilder(builder: (context, update) {
+              final matches = _map.seats
+                  .where((seat) =>
+                      '${_map.seatSectionLabel(seat)} ${seat.label}'
+                          .toLowerCase()
+                          .contains(search))
+                  .toList();
+              return Padding(
+                  padding: EdgeInsets.only(
+                      bottom: MediaQuery.viewInsetsOf(context).bottom),
+                  child: FractionallySizedBox(
+                      heightFactor: .8,
+                      child: Column(children: [
+                        Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: TextField(
+                                decoration: const InputDecoration(
+                                    prefixIcon: Icon(Icons.search),
+                                    hintText: 'Section or seat number'),
+                                onChanged: (text) => update(
+                                    () => search = text.trim().toLowerCase()))),
+                        Expanded(
+                            child: ListView.builder(
+                                itemCount: matches.length,
+                                itemBuilder: (context, index) {
+                                  final seat = matches[index];
+                                  final section =
+                                      _map.sectionById(seat.sectionId);
+                                  final chosen = _selected.contains(seat.id);
+                                  final available = chosen ||
+                                      ((seat.selectable ||
+                                              _held.contains(seat.id)) &&
+                                          section?.price != null);
+                                  return ListTile(
+                                      enabled: available,
+                                      leading: Icon(
+                                          chosen
+                                              ? Icons.check_circle
+                                              : Icons.event_seat,
+                                          color: chosen
+                                              ? ticketOrange
+                                              : available && section != null
+                                                  ? sectionColor(section)
+                                                  : Colors.grey),
+                                      title: Text(seat.label),
+                                      subtitle:
+                                          Text(_map.seatSectionLabel(seat)),
+                                      trailing: Text(available &&
+                                              section != null
+                                          ? '${amount(section.price ?? seat.price)} ${section.currency ?? "JOD"}'
+                                          : 'Unavailable'),
+                                      onTap: () =>
+                                          Navigator.pop(sheet, seat.id));
+                                }))
+                      ])));
+            }));
+    if (!mounted || id == null) return;
+    for (final seat in _map.seats) {
+      if (seat.id == id) {
+        _toggle(seat);
+        _remote.currentState?.camera('focusSeat', seatId: seat.id);
+        return;
+      }
+    }
+    _snack('Seat no longer available.');
+  }
 
-  /// A tap on a section in the overview. What it means depends entirely on how the admin
-  /// configured that section: seated areas open their seats, general-admission areas ask
-  /// how many tickets you want.
-  void _onSectionTap(VenueSection section) {
-    if (section.available <= 0) {
-      _snack('${section.name} is sold out.');
+  void _toggle(Seat s) {
+    if (_busy || _expired) return;
+    if (_selected.contains(s.id)) {
+      setState(() => _selected.remove(s.id));
       return;
     }
-    if (section.isGeneralAdmission) {
-      _askQuantity(section);
-    } else {
-      setState(() => _focusedSectionId = section.id);
+    if (!s.selectable && !_held.contains(s.id)) {
+      _snack('Seat ${_map.labels.seat(s.sectionId, s.label)} is unavailable.');
+      return;
     }
-  }
-
-  void _exitSection() {
-    setState(() => _focusedSectionId = null);
-  }
-
-  /// Quantity sheet for a general-admission section — the GA equivalent of picking seats.
-  Future<void> _askQuantity(VenueSection section) async {
-    final qty = await showModalBottomSheet<int>(
-      context: context,
-      showDragHandle: true,
-      builder: (_) => _QuantitySheet(section: section),
-    );
-    if (qty == null || !mounted) return;
-    setState(() {
-      _gaSectionId = section.id;
-      _gaQty = qty;
-    });
-  }
-
-  VenueSection? get _focused => _map?.sectionById(_focusedSectionId);
-
-  @override
-  Widget build(BuildContext context) {
-    final map = _map;
-    final focused = _focused;
-
-    if (_error != null && map == null) {
-      return Scaffold(appBar: AppBar(), body: _errorBody());
+    final section = _map.sectionById(s.sectionId);
+    if (section == null ||
+        section.isGeneralAdmission ||
+        section.price == null) {
+      _snack('This section is unavailable.');
+      return;
     }
-    if (map == null) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (_count >= _limit) {
+      _snack('Maximum $_limit tickets per booking.');
+      return;
     }
-    // Section-detail screen matches the Figma: dark background, big section name,
-    // minimap, chunky grid, selected-seat chips, Total Due card.
-    if (focused != null) {
-      return PopScope(
-        canPop: false,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) _exitSection();
-        },
-        child: _buildFocusedView(map, focused),
-      );
-    }
-    return _buildOverviewView(map);
+    setState(() => _selected.add(s.id));
   }
 
-  Widget _buildOverviewView(SeatMap map) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.event.name), actions: [
-        IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh',
-            onPressed: () => _load()),
-      ]),
-      body: Column(children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-          child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text('${map.hallName} · tap a section to begin',
-                  style: const TextStyle(color: AppColors.muted))),
-        ),
-        _gaSectionsBar(map),
-        const SizedBox(height: 6),
-        Expanded(
-          child: Container(
-            margin: const EdgeInsets.all(12),
-            clipBehavior: Clip.antiAlias,
-            decoration: BoxDecoration(
-              color: AppColors.surface,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: SectionMapView(
-              map: map,
-              onSectionTap: _onSectionTap,
-              selectedSectionId: _gaSectionId,
-            ),
-          ),
-        ),
-      ]),
-      bottomNavigationBar: _bottomBar(),
-    );
-  }
-
-  Widget _buildFocusedView(SeatMap map, VenueSection focused) {
-    final seats = map.seats.where((s) => s.sectionId == focused.id).toList();
-    final byId = {for (final s in seats) s.id: s};
-    final selectedSeats = _selected
-        .map((id) => byId[id])
-        .whereType<Seat>()
-        .toList(growable: false);
-    final currency =
-        selectedSeats.isNotEmpty ? 'JOD' : (focused.currency ?? 'JOD');
-    return Scaffold(
-      backgroundColor: AppColors.ticketBackground,
-      body: SafeArea(
-        child: Column(children: [
-          _focusedHeader(focused),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: SeatMapView(
-                key: ValueKey(focused.id),
-                seats: seats,
-                section: focused,
-                selectedIds: Set.of(_selected),
-                onToggle: _toggleSeat,
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          if (selectedSeats.isNotEmpty)
-            _SelectedSeatsRow(seats: selectedSeats, onRemove: _toggleSeat),
-          _TotalAndBuyCard(
-            total: _total,
-            currency: currency,
-            canBuy: !_holding && (_selected.isNotEmpty || _gaSection != null),
-            busy: _holding,
-            onBuy: _reviewTickets,
-          ),
-        ]),
-      ),
-    );
-  }
-
-  Widget _focusedHeader(VenueSection focused) {
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 4, 16, 10),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          IconButton(
-            icon: const Icon(Icons.arrow_back, color: Colors.white, size: 26),
-            onPressed: _exitSection,
-            padding: EdgeInsets.zero,
-            alignment: Alignment.centerLeft,
-          ),
-          Padding(
-            padding: const EdgeInsets.only(left: 8),
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(focused.name,
-                  style: const TextStyle(
-                      fontSize: 26, fontWeight: FontWeight.w900, height: 1.1)),
-              const SizedBox(height: 14),
-              const Text('Select your seat',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
-              const SizedBox(height: 4),
-              const Text(
-                'Pinch to zoom to explore the seating map and tap an '
-                'available seat to select it.',
-                style: TextStyle(
-                    color: Colors.white, fontSize: 13.5, height: 1.35),
-              ),
-            ]),
-          ),
-        ]),
-      ),
-    );
-  }
-
-  /// A horizontal row of the hall's general-admission sections (view-independent), so GA is
-  /// always reachable even in the 2D map. Tapping a chip selects the section.
-  Widget _gaSectionsBar(SeatMap map) {
-    final ga = map.sections.where((s) => s.isGeneralAdmission).toList();
-    if (ga.isEmpty) return const SizedBox.shrink();
+  // Keep the map's constraints unchanged when the first chair is picked or
+  // the last one is removed. Both painters project around the viewport centre.
+  Widget _selectionRail(Map<int, int> counts) {
     return SizedBox(
-      height: 52,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-        itemCount: ga.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 8),
-        itemBuilder: (_, i) {
-          final s = ga[i];
-          final selected = s.id == _gaSectionId;
-          final priceText = s.price == null
-              ? ''
-              : ' · ${s.price!.toStringAsFixed(2)} ${s.currency ?? ''}';
-          return ChoiceChip(
-            selected: selected,
-            onSelected: s.gaSelectable ? (_) => _onSectionTap(s) : null,
-            label: Text(
-              '${s.name}$priceText · ${s.available > 0 ? '${s.available} left' : 'Sold out'}',
-              overflow: TextOverflow.ellipsis,
-            ),
-          );
+        height: 48,
+        child: counts.isEmpty
+            ? const Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                    'Pinch to zoom, then tap a chair or search by number.',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis))
+            : ListView(scrollDirection: Axis.horizontal, children: [
+                for (final section in _map.sections)
+                  if (counts.containsKey(section.id))
+                    Center(
+                        child: Padding(
+                            padding: const EdgeInsets.only(right: 12),
+                            child: Text(
+                                '${_map.sectionLabel(section)} × ${counts[section.id]}',
+                                style: TextStyle(
+                                    color: sectionColor(section),
+                                    fontWeight: FontWeight.bold)))),
+                for (final s in _map.seats)
+                  if (_selected.contains(s.id))
+                    Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: InputChip(
+                            label: Text(_map.labels.seat(s.sectionId, s.label)),
+                            onDeleted: () => _toggle(s))),
+              ]));
+  }
+
+  Widget _previewFooter(Map<int, int> counts) {
+    final empty = _selected.isEmpty;
+    return Material(
+        color: const Color(0xff262626),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+        child: SafeArea(
+            top: false,
+            child: SizedBox(
+                height: 76,
+                child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Row(children: [
+                      Expanded(
+                          child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('$_count / $_limit seats',
+                                        style: const TextStyle(fontSize: 12)),
+                                    Text(
+                                        empty
+                                            ? 'Select seats'
+                                            : '${amount(totalDue(_map, counts))} ${widget.event.currency ?? "JOD"}',
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 20,
+                                            color: empty
+                                                ? Colors.white
+                                                : ticketOrange)),
+                                  ]))),
+                      const SizedBox(width: 12),
+                      Expanded(
+                          child: FilledButton(
+                              style: FilledButton.styleFrom(
+                                  minimumSize: const Size(0, 46),
+                                  backgroundColor: ticketOrange,
+                                  foregroundColor: Colors.black,
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10))),
+                              onPressed: _busy
+                                  ? null
+                                  : empty
+                                      ? _chooseByNumber
+                                      : _complete
+                                          ? _continue
+                                          : null,
+                              child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(_busy
+                                      ? 'Please wait…'
+                                      : empty
+                                          ? 'Find a seat'
+                                          : 'Continue'))))
+                    ])))));
+  }
+
+  Widget _seatPlan() {
+    final selected = Set<int>.of(_selected);
+    final plan = HallPlan(
+        controller: _view,
+        map: _map,
+        held: _held,
+        selected: selected,
+        onSeat: _toggle);
+    if (!_map.seatMap3d) return plan;
+
+    // Older servers supply a 3D layout without a dynamic viewer protocol.
+    if (_map.viewerUrl == null && _map.viewerVersion == null) {
+      return InteractiveViewer(
+          transformationController: _view,
+          maxScale: 32,
+          child: RepaintBoundary(
+              child: Venue3DView(
+                  map: _map,
+                  heldIds: _held,
+                  selectedIds: selected,
+                  onToggle: _toggle,
+                  onFocusTable: _focusTable,
+                  controller: _view)));
+    }
+    return DynamicVenue(
+        key: _remote,
+        map: _map,
+        selected: selected,
+        held: Set.of(_held),
+        onToggle: _toggle,
+        fallback: plan);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final preview = _booking == null;
+    final counts = _counts;
+    final hasSeats = _map.seats.isNotEmpty;
+    return PopScope(
+        canPop: !_full && !_busy && (preview || _expired),
+        onPopInvokedWithResult: (didPop, result) {
+          if (!didPop) {
+            if (_full) {
+              _expand();
+            } else {
+              _leave();
+            }
+          }
         },
-      ),
-    );
-  }
-
-  Widget _bottomBar() {
-    final count = _selected.length + (_gaSection == null ? 0 : _gaQty);
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                      count == 0
-                          ? 'Select seats or a section'
-                          : '$count ticket${count == 1 ? '' : 's'} selected',
-                      style: const TextStyle(fontWeight: FontWeight.w600)),
-                  if (count > 0)
-                    Text(
-                        'Total ${_total.toStringAsFixed(2)} ${_gaSection?.currency ?? 'JOD'}',
-                        style: const TextStyle(color: AppColors.muted)),
-                ],
-              ),
-            ),
-            FilledButton(
-              onPressed: count == 0 || _holding ? null : _reviewTickets,
-              child: _holding
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : Text(count == 0 ? 'Select tickets' : 'Continue'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _errorBody() => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('$_error', textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              FilledButton(
-                  onPressed: () => _load(), child: const Text('Retry')),
-            ],
-          ),
-        ),
-      );
-}
-
-/// Asks how many tickets to buy in a general-admission section — the GA counterpart to
-/// picking seats. Capped at what is actually left, so the customer can't compose a request
-/// the server will only reject.
-class _QuantitySheet extends StatefulWidget {
-  const _QuantitySheet({required this.section});
-  final VenueSection section;
-
-  @override
-  State<_QuantitySheet> createState() => _QuantitySheetState();
-}
-
-class _QuantitySheetState extends State<_QuantitySheet> {
-  int _qty = 1;
-
-  @override
-  Widget build(BuildContext context) {
-    final s = widget.section;
-    final currency = s.currency ?? '';
-    final unit = s.price ?? 0;
-    final max = s.available;
-
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(s.name,
-                style:
-                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 4),
-            Text(
-              s.price == null
-                  ? 'Standing · $max available'
-                  : '${unit.toStringAsFixed(2)} $currency each · $max available',
-              style: const TextStyle(color: AppColors.muted),
-            ),
-            const SizedBox(height: 24),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                IconButton.filledTonal(
-                  iconSize: 28,
-                  icon: const Icon(Icons.remove),
-                  onPressed: _qty > 1 ? () => setState(() => _qty--) : null,
-                ),
-                SizedBox(
-                  width: 96,
-                  child: Text(
-                    '$_qty',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                        fontSize: 34, fontWeight: FontWeight.w800),
-                  ),
-                ),
-                IconButton.filledTonal(
-                  iconSize: 28,
-                  icon: const Icon(Icons.add),
-                  onPressed: _qty < max ? () => setState(() => _qty++) : null,
-                ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Total ${(unit * _qty).toStringAsFixed(2)} $currency',
-                    style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w700),
-                  ),
-                ),
-                FilledButton(
-                  onPressed:
-                      max < 1 ? null : () => Navigator.pop(context, _qty),
-                  child: Text('Add $_qty ticket${_qty == 1 ? '' : 's'}'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Chair icons for the current selection, each with an X to drop it — matches
-/// the "A12 / A13 / A14" row in the Figma.
-class _SelectedSeatsRow extends StatelessWidget {
-  const _SelectedSeatsRow({required this.seats, required this.onRemove});
-  final List<Seat> seats;
-  final ValueChanged<Seat> onRemove;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 80,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        itemCount: seats.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 12),
-        itemBuilder: (_, i) {
-          final seat = seats[i];
-          return SizedBox(
-            width: 68,
-            child: Stack(clipBehavior: Clip.none, children: [
-              Column(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.chair, size: 48, color: Color(0xFF8DBE4A)),
-                const SizedBox(height: 2),
-                Text(seat.label,
-                    style: const TextStyle(
-                        fontSize: 12, fontWeight: FontWeight.w700)),
-              ]),
-              Positioned(
-                top: 0,
-                right: 2,
-                child: GestureDetector(
-                  onTap: () => onRemove(seat),
-                  child: Container(
-                    width: 22,
-                    height: 22,
-                    decoration: const BoxDecoration(
-                        shape: BoxShape.circle, color: Color(0xFFE05252)),
-                    child:
-                        const Icon(Icons.close, size: 15, color: Colors.white),
-                  ),
-                ),
-              ),
-            ]),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _TotalAndBuyCard extends StatelessWidget {
-  const _TotalAndBuyCard({
-    required this.total,
-    required this.currency,
-    required this.canBuy,
-    required this.busy,
-    required this.onBuy,
-  });
-
-  final double total;
-  final String currency;
-  final bool canBuy;
-  final bool busy;
-  final VoidCallback onBuy;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: Row(children: [
-        Expanded(
-          child: Text(
-            'Total Due · ${total.toStringAsFixed(2)} $currency',
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-          ),
-        ),
-        const SizedBox(width: 12),
-        FilledButton(
-          onPressed: canBuy ? onBuy : null,
-          style: FilledButton.styleFrom(minimumSize: const Size(0, 46)),
-          child: busy
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2))
-              : const Text('Buy Tickets'),
-        ),
-      ]),
-    );
+        child: Scaffold(
+          backgroundColor: planBackground,
+          body: SafeArea(
+              child: Padding(
+                  padding: EdgeInsets.symmetric(horizontal: _full ? 0 : 6),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(children: [
+                          BackButton(
+                              color: Colors.white,
+                              onPressed: _full ? _expand : _leave),
+                          if (hasSeats)
+                            Flexible(
+                                flex: 8,
+                                child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          IconButton(
+                                              tooltip: 'Zoom out',
+                                              icon: const Icon(Icons.remove),
+                                              onPressed: () => _zoom(.5)),
+                                          IconButton(
+                                              tooltip: 'Zoom in',
+                                              icon: const Icon(Icons.add),
+                                              onPressed: () => _zoom(2)),
+                                          IconButton(
+                                              tooltip: 'Fit hall',
+                                              icon: const Icon(
+                                                  Icons.fit_screen_outlined),
+                                              onPressed: () {
+                                                if (!(_remote.currentState
+                                                        ?.camera('fit') ??
+                                                    false)) {
+                                                  _view.value =
+                                                      Matrix4.identity();
+                                                }
+                                              }),
+                                          IconButton(
+                                              tooltip: _full
+                                                  ? 'Exit full screen'
+                                                  : 'Full screen',
+                                              icon: Icon(_full
+                                                  ? Icons.fullscreen_exit
+                                                  : Icons.fullscreen),
+                                              onPressed: _expand),
+                                        ]))),
+                          if (hasSeats)
+                            IconButton(
+                                tooltip: 'Choose by seat number',
+                                icon: const Icon(Icons.manage_search),
+                                onPressed:
+                                    _busy || _expired ? null : _chooseByNumber),
+                          const Spacer(),
+                          if (!preview && _booking!.expiresAt != null)
+                            Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 8),
+                                decoration: BoxDecoration(
+                                    color: const Color(0xFFEFE5FF),
+                                    borderRadius: BorderRadius.circular(24)),
+                                child: Row(children: [
+                                  const Icon(Icons.timer_outlined,
+                                      color: Colors.black, size: 17),
+                                  const SizedBox(width: 5),
+                                  Countdown(
+                                      expiresAt: _booking!.expiresAt!,
+                                      onExpired: () {
+                                        if (mounted) {
+                                          setState(() => _ended = true);
+                                        }
+                                      },
+                                      style: const TextStyle(
+                                          color: Colors.black,
+                                          fontWeight: FontWeight.w700))
+                                ]))
+                        ]),
+                        if (!_full) ...[
+                          const Text('Seating Plan Layout',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w800, fontSize: 23)),
+                          const SizedBox(height: 10),
+                          if (!preview || !hasSeats)
+                            Text(
+                                preview
+                                    ? 'Go back to choose admission tickets.'
+                                    : _expired
+                                        ? 'Your hold expired. Go back to choose tickets again.'
+                                        : !hasSeats
+                                            ? 'General admission tickets do not require a seat.'
+                                            : 'Tap seats to add or remove them. Continue to save changes. ($_count/$_limit)',
+                                style: const TextStyle(
+                                    fontSize: 14, height: 1.45)),
+                          if (hasSeats || counts.isNotEmpty)
+                            _selectionRail(counts),
+                        ],
+                        Expanded(
+                            child: hasSeats
+                                ? SizedBox.expand(
+                                    key: _viewport, child: _seatPlan())
+                                : SectionMapView(
+                                    map: _map, onSectionTap: (_) {})),
+                        if (!_full) ...[
+                          const SizedBox(height: 6),
+                          ConstrainedBox(
+                              constraints: BoxConstraints(
+                                  maxHeight:
+                                      MediaQuery.sizeOf(context).height * .15),
+                              child: SingleChildScrollView(
+                                  child: PlanLegend(map: _map))),
+                          const SizedBox(height: 6),
+                        ]
+                      ]))),
+          floatingActionButton: _full && _count > 0
+              ? FloatingActionButton.extended(
+                  backgroundColor: ticketOrange,
+                  foregroundColor: Colors.black,
+                  onPressed: _busy || !_complete ? null : _continue,
+                  label: Text('Continue · $_count'),
+                  icon: const Icon(Icons.arrow_forward))
+              : null,
+          bottomNavigationBar: _full
+              ? null
+              : preview
+                  ? (hasSeats ? _previewFooter(counts) : null)
+                  : TicketTotal(
+                      total: _changed
+                          ? totalDue(_map, counts)
+                          : _booking!.totalAmount,
+                      currency: widget.event.currency ?? 'JOD',
+                      busy: _busy,
+                      onContinue: _complete ? _continue : null),
+        ));
   }
 }

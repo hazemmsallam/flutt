@@ -76,7 +76,7 @@ class _AdmissionTicketScreenState extends State<AdmissionTicketScreen> {
     final booking = widget.booking;
     final section = ticket.sectionName.isEmpty
         ? (ticket.seatLabel == null ? 'General admission' : 'Seat')
-        : ticket.sectionName;
+        : booking.labels(ticket.sectionId, ticket.sectionName);
     final label =
         ticket.seatLabel == null ? section : '$section - ${ticket.seatLabel}';
     const orange = Color(0xFFFF7500);
@@ -212,7 +212,7 @@ class _TicketPass extends StatelessWidget {
                 const SizedBox(height: 56),
                 BarcodeWidget(
                   barcode: Barcode.code128(),
-                  data: ticket.number,
+                  data: ticket.barcodePayload,
                   drawText: false,
                   height: barcodeHeight,
                   padding: const EdgeInsets.symmetric(horizontal: 8),

@@ -1,0 +1,554 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:ticketing_mobile/src/screens/seat_map_screen.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ticketing_mobile/src/api/api_client.dart';
+import 'package:ticketing_mobile/src/models/event_summary.dart';
+import 'package:ticketing_mobile/src/models/event_detail.dart';
+import 'package:ticketing_mobile/src/models/seat_map.dart';
+import 'package:ticketing_mobile/src/screens/event_detail_screen.dart';
+import 'package:ticketing_mobile/src/screens/payment_methods_screen.dart';
+import 'package:ticketing_mobile/src/models/booking.dart';
+import 'package:ticketing_mobile/src/theme/app_theme.dart';
+import 'package:ticketing_mobile/src/widgets/ticket_plan.dart';
+import 'package:ticketing_mobile/src/widgets/venue_3d_view.dart';
+
+class FakeApi extends ApiClient {
+  bool taken = false;
+  bool threeD = false;
+  int? viewerVersion;
+  bool sameNames = false;
+  int limit = 12;
+  int creates = 0, updates = 0, releases = 0;
+  Map<int, int> seated = {}, ga = {};
+  List<int> ids = [];
+  Booking result() => Booking.fromJson({
+        'id': 42,
+        'status': 'PENDING_PAYMENT',
+        'totalAmount': 320,
+        'expiresAt':
+            DateTime.now().add(const Duration(minutes: 7)).toIso8601String(),
+        'seats': [
+          for (final id in ids) {'seatId': id, 'label': 'S${id - 1}'}
+        ]
+      });
+  @override
+  Future<Booking> createBooking(int eventId, List<int> seatIds,
+      {Map<int, int> seatedSections = const {},
+      Map<int, int> generalAdmission = const {}}) async {
+    creates++;
+    seated = seatedSections;
+    ga = generalAdmission;
+    ids = [
+      ...seatIds,
+      if (seated.containsKey(1)) 1,
+      if (seated.containsKey(2)) ...[3, 4]
+    ];
+    return result();
+  }
+
+  @override
+  Future<Booking> changeItems(
+      int id, List<int> seatIds, Map<int, int> generalAdmission) async {
+    expect(id, 42);
+    expect(generalAdmission, ga);
+    updates++;
+    ids = seatIds;
+    return result();
+  }
+
+  @override
+  Future<Booking> cancel(int id) async {
+    releases++;
+    ids = [];
+    return result();
+  }
+
+  @override
+  Future<EventDetail> eventDetail(int id) async =>
+      EventDetail(description: 'Live music', pricing: []);
+  @override
+  Future<SeatMap> seatMap(int id) async => SeatMap.fromJson({
+        'maxTicketsPerBooking': limit,
+        'seatMap3d': threeD,
+        if (viewerVersion != null) ...{
+          'viewerVersion': viewerVersion,
+          'viewerUrl': '/viewer/v1/index.html'
+        },
+        if (threeD)
+          'layoutObjects': [
+            for (final shape in ['SQUARE', 'RECTANGLE'])
+              {
+                'shape': shape,
+                'layoutWidth': shape == 'SQUARE' ? 60 : 120,
+                'layoutDepth': 60,
+                'layoutX': 10,
+                'layoutY': shape == 'SQUARE' ? 10 : 215,
+                'rotationDegrees': 20
+              }
+          ],
+        'eventId': id,
+        'layoutWidth': 400,
+        'layoutHeight': 300,
+        'sections': [
+          for (var i = 1; i <= 5; i++)
+            {
+              'id': i,
+              'name': sameNames && i < 3
+                  ? 'VIP'
+                  : ['VIP', 'Class A', 'Class B', 'GA1', 'GA2'][i - 1],
+              'price': i == 1 ? 120 : 100,
+              'available': i == 3 || i == 1 && taken
+                  ? 0
+                  : i > 3
+                      ? 20
+                      : 2,
+              'bookingMode': i > 3 ? 'GENERAL_ADMISSION' : 'SEATED',
+              'serviceFeePerTicket': 0,
+            }
+        ],
+        'seats': [
+          for (int i = 0; i < 4; i++)
+            {
+              'seatId': i + 1,
+              'sectionId': i < 2 ? 1 : 2,
+              'label': 'S$i',
+              'layoutX': threeD ? [180, 250, 30, 100][i] : 30 + 100 * i,
+              'layoutY': threeD ? 153 : 130,
+              'layoutWidth': 40,
+              'layoutHeight': 40,
+              'price': i < 2 ? 120 : 100,
+              'status': ids.contains(i + 1)
+                  ? 'RESERVED'
+                  : taken && i < 2
+                      ? 'BOOKED'
+                      : 'AVAILABLE',
+            }
+        ]
+      });
+}
+
+void main() {
+  test('older venues keep gold finishes and new halls read the saved style',
+      () {
+    expect(SeatMap.fromJson({'eventId': 1}).venueStyle, 'GOLD-GOLD');
+    expect(
+        SeatMap.fromJson({'eventId': 1, 'venueStyle': 'NIGHT-SILVER'})
+            .venueStyle,
+        'NIGHT-SILVER');
+  });
+  Future<void> start(WidgetTester t, FakeApi api) async {
+    t.view.physicalSize = const Size(360, 850);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(MaterialApp(
+        theme: buildAppTheme(),
+        home: EventDetailScreen(
+            event: EventSummary.fromJson({
+              'id': 1,
+              'name': 'Live',
+              'hallName': 'Hall',
+              'status': 'PUBLISHED'
+            }),
+            api: api)));
+    await t.pumpAndSettle();
+  }
+
+  Future<void> press(WidgetTester t, Finder f) async {
+    await t.ensureVisible(f);
+    await t.pumpAndSettle();
+    await t.tap(f);
+    await t.pumpAndSettle();
+  }
+
+  testWidgets(
+      'same names keep independent prices, selection, legend and search',
+      (t) async {
+    final api = FakeApi()..sameNames = true;
+    await start(t, api);
+    await press(t, find.byTooltip('Add VIP #1'));
+    await press(t, find.byTooltip('Add VIP #2'));
+    await press(t, find.byTooltip('Add VIP #2'));
+    expect(t.widget<TicketTotal>(find.byType(TicketTotal)).total, 320);
+    await press(t, find.text('Continue'));
+    expect(api.seated, {1: 1, 2: 2});
+    for (final id in [1, 2]) {
+      expect(find.text('VIP #$id'), findsOneWidget);
+      expect(find.text('VIP #$id × $id'), findsOneWidget);
+    }
+    await press(t, find.byTooltip('Choose by seat number'));
+    await t.enterText(find.byType(TextField), 'VIP #2');
+    await t.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'S0'), findsNothing);
+    await press(t, find.widgetWithText(ListTile, 'S3'));
+    expect(t.widget<HallPlan>(find.byType(HallPlan)).selected, {1, 3});
+    await press(t, find.text('Continue'));
+    expect(api.ids, [1, 3]);
+  });
+
+  testWidgets('per-class totals, sold out, map totals and replacement',
+      (t) async {
+    final api = FakeApi();
+    await start(t, api);
+    expect(find.text('Continue'), findsNothing);
+    expect(find.text('Sold Out'), findsOneWidget);
+    await press(t, find.text('Seating Plan Layout'));
+    expect(find.byType(HallPlan), findsOneWidget);
+    expect(find.text('Continue'), findsNothing);
+    expect(api.creates, 0);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await press(t, find.byTooltip('Add VIP'));
+    for (var i = 0; i < 2; i++) {
+      await press(t, find.byTooltip('Add Class A'));
+    }
+    expect(t.widget<TicketTotal>(find.byType(TicketTotal)).total, 320);
+    await press(t, find.text('Continue'));
+    final plan = find.byKey(const ValueKey('hall-plan'));
+    Future<void> pick(int i) async {
+      final size = t.getSize(plan);
+      await t.tapAt(t.getTopLeft(plan) +
+          Offset(size.width * (50 + i * 100) / 400, size.height / 2));
+      await t.pumpAndSettle();
+    }
+
+    bool ready() =>
+        t.widget<TicketTotal>(find.byType(TicketTotal)).onContinue != null;
+    expect(api.seated, {1: 1, 2: 2});
+    expect(ready(), isTrue);
+    await pick(0);
+    expect(ready(), isTrue);
+    expect(t.widget<TicketTotal>(find.byType(TicketTotal)).total, 200);
+    await pick(1);
+    expect(ready(), isTrue);
+    await press(t, find.text('Continue'));
+    expect(api.ids, unorderedEquals([2, 3, 4]));
+    expect(api.updates, 1);
+    expect(api.creates, 1);
+    expect(
+        t
+            .widget<PaymentMethodsScreen>(find.byType(PaymentMethodsScreen))
+            .booking
+            .id,
+        42);
+  });
+  for (final add in [true, false]) {
+    testWidgets(
+        add ? 'add a seat in a new section' : 'remove last seat and keep GA',
+        (t) async {
+      final api = FakeApi();
+      await start(t, api);
+      await press(t, find.byTooltip('Add VIP'));
+      if (!add) {
+        await press(t, find.byTooltip('Add GA1'));
+      }
+      await press(t, find.text('Continue'));
+      final plan = find.byKey(const ValueKey('hall-plan'));
+      final size = t.getSize(plan);
+      Future<void> pick(int i) async {
+        await t.tapAt(t.getTopLeft(plan) +
+            Offset(size.width * (50 + i * 100) / 400, size.height / 2));
+        await t.pumpAndSettle();
+      }
+
+      if (add) {
+        await pick(0);
+        expect(
+            t.widget<TicketTotal>(find.byType(TicketTotal)).onContinue, isNull);
+        await pick(0);
+      }
+      await pick(add ? 2 : 0);
+      expect(t.widget<TicketTotal>(find.byType(TicketTotal)).total,
+          add ? 220 : 100);
+      await press(t, find.text('Continue'));
+      expect(api.ids, unorderedEquals(add ? [1, 3] : <int>[]));
+      expect(api.updates, 1);
+      expect(find.byType(PaymentMethodsScreen), findsOneWidget);
+    });
+  }
+  testWidgets(
+      'map enforces event limit across sections including GA and allows swaps',
+      (t) async {
+    final api = FakeApi()..limit = 2;
+    await start(t, api);
+    await press(t, find.byTooltip('Add VIP'));
+    await press(t, find.byTooltip('Add GA1'));
+    await press(t, find.text('Continue'));
+    final plan = find.byKey(const ValueKey('hall-plan'));
+    final size = t.getSize(plan);
+    Future<void> pick(int i) async {
+      await t.tapAt(t.getTopLeft(plan) +
+          Offset(size.width * (50 + i * 100) / 400, size.height / 2));
+      await t.pumpAndSettle();
+    }
+
+    await pick(2);
+    expect(find.text('Maximum 2 tickets per booking.'), findsOneWidget);
+    expect(
+        t.widget<TicketTotal>(find.byType(TicketTotal)).onContinue, isNotNull);
+    await pick(0);
+    await pick(2);
+    expect(t.widget<TicketTotal>(find.byType(TicketTotal)).total, 200);
+    await press(t, find.text('Continue'));
+    expect(api.ids, [3]);
+    expect(api.ga, {4: 1});
+    expect(api.updates, 1);
+  });
+  testWidgets('full screen enlarges viewport and zoom keeps taps aligned',
+      (t) async {
+    final api = FakeApi();
+    await start(t, api);
+    await press(t, find.byTooltip('Add VIP'));
+    await press(t, find.text('Continue'));
+    final viewer = find.byType(InteractiveViewer);
+    final before = t.getSize(viewer);
+    await press(t, find.byTooltip('Full screen'));
+    expect(t.getSize(viewer).height, greaterThan(before.height));
+    expect(find.byType(TicketTotal), findsNothing);
+    await press(t, find.byTooltip('Zoom in'));
+    final controller =
+        t.widget<InteractiveViewer>(viewer).transformationController!;
+    expect(controller.value.getMaxScaleOnAxis(), 2);
+    final plan = find.byKey(const ValueKey('hall-plan'));
+    final size = t.getSize(plan);
+    await t.tapAt(t.getCenter(plan) + Offset(size.width / 4, 0));
+    await t.pumpAndSettle();
+    await press(t, find.byTooltip('Fit hall'));
+    expect(controller.value.getMaxScaleOnAxis(), 1);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(api.releases, 0);
+    expect(t.widget<TicketTotal>(find.byType(TicketTotal)).total, 220);
+  });
+  testWidgets(
+      'Live 3D has no switch and a viewer error keeps the hold and selection in 2D',
+      (t) async {
+    final api = FakeApi()
+      ..threeD = true
+      ..viewerVersion = 1
+      ..ids = [1];
+    final messenger = t.binding.defaultBinaryMessenger;
+    late MethodChannel channel;
+    messenger.setMockMethodCallHandler(SystemChannels.platform_views,
+        (call) async {
+      if (call.method == 'create') {
+        expect(call.arguments['viewType'], 'dynamic-venue');
+        channel = MethodChannel('dynamic-venue/${call.arguments['id']}');
+        messenger.setMockMethodCallHandler(channel, (call) async => null);
+        return 1;
+      }
+      return null;
+    });
+    Future<void> message(Map<String, dynamic> body) async {
+      await messenger.handlePlatformMessage(
+          channel.name,
+          channel.codec
+              .encodeMethodCall(MethodCall('message', jsonEncode(body))),
+          (_) {});
+      await t.pump();
+    }
+
+    await t.pumpWidget(MaterialApp(
+        theme: buildAppTheme(),
+        home: SeatMapScreen(
+            event: EventSummary.fromJson(
+                {'id': 1, 'name': 'Live', 'status': 'PUBLISHED'}),
+            api: api,
+            initialMap: await api.seatMap(1),
+            quantities: const {},
+            booking: api.result())));
+    await t.pump();
+    await t.pump();
+    expect(find.byType(AndroidView), findsOneWidget);
+    expect(find.text('Seat map'), findsNothing);
+    await message({'type': 'ready', 'version': 1});
+    await message({'type': 'rendered'});
+    await message({'type': 'toggleSeat', 'seatId': 2});
+    expect(find.text('Seat map'), findsNothing);
+    expect(find.byType(HallPlan), findsNothing);
+    await message({'type': 'error'});
+    await t.pump(const Duration(seconds: 8));
+    await t.pump();
+    final plan = t.widget<HallPlan>(find.byType(HallPlan));
+    expect(plan.held, {1});
+    expect(plan.selected, {1, 2});
+    expect(find.byType(AndroidView), findsNothing);
+    expect(find.byType(Venue3DView), findsNothing);
+    expect(find.text('Retry live 3D'), findsNothing);
+    expect(find.text('3D Tour'), findsNothing);
+    // Polling a new admin setting opens a fresh viewer. A silent WebView
+    // must fall back as well, without releasing or changing the held seats.
+    api.threeD = false;
+    await t.pump(const Duration(seconds: 8));
+    await t.pump();
+    expect(find.byType(HallPlan), findsOneWidget);
+    api.threeD = true;
+    await t.pump(const Duration(seconds: 8));
+    await t.pump();
+    expect(find.byType(AndroidView), findsOneWidget);
+    await t.pump(const Duration(seconds: 22));
+    await t.pump();
+    expect(find.byType(AndroidView), findsNothing);
+    expect(t.widget<HallPlan>(find.byType(HallPlan)).selected, {1, 2});
+    expect(t.widget<HallPlan>(find.byType(HallPlan)).held, {1});
+    expect(api.updates + api.releases + api.creates, 0);
+  });
+
+  testWidgets(
+      'an admin mode change and an unsupported viewer keep 2D seats interactive',
+      (t) async {
+    final api = FakeApi()
+      ..threeD = true
+      ..viewerVersion = 99;
+    await start(t, api);
+    await press(t, find.text('Seating Plan Layout'));
+    expect(find.byType(HallPlan), findsOneWidget);
+    expect(find.text('3D Tour'), findsNothing);
+    final plan = find.byKey(const ValueKey('hall-plan'));
+    final rect = t.getRect(plan);
+    await t
+        .tapAt(rect.topLeft + Offset(rect.width * .5, rect.height * 173 / 300));
+    await t.pumpAndSettle();
+    expect(t.widget<HallPlan>(find.byType(HallPlan)).selected, {1});
+    api.threeD = false;
+    await t.pump(const Duration(seconds: 8));
+    await t.pump();
+    expect(t.widget<HallPlan>(find.byType(HallPlan)).selected, {1});
+    expect(find.byType(AndroidView), findsNothing);
+    expect(api.creates, 0);
+  });
+  testWidgets('3D booking allows a held seat to be changed after zoom',
+      (t) async {
+    final api = FakeApi()..threeD = true;
+    await start(t, api);
+    await press(t, find.byTooltip('Add VIP'));
+    await press(t, find.text('Continue'));
+    final venue = find.byType(Venue3DView);
+    expect(venue, findsOneWidget);
+    expect(find.text('3D Tour'), findsNothing);
+    expect(find.byType(HallPlan), findsNothing);
+    expect(t.widget<Venue3DView>(venue).map.tables.map((e) => e.w), [60, 120]);
+    await press(t, find.byTooltip('Zoom in'));
+    final center = t.getCenter(venue);
+    await t.tapAt(center);
+    await t.pumpAndSettle();
+    expect(t.widget<Venue3DView>(venue).selectedIds, isEmpty);
+    await t.tapAt(center);
+    await t.pumpAndSettle();
+    expect(t.widget<Venue3DView>(venue).selectedIds, {1});
+    await t.tapAt(center);
+    await t.pumpAndSettle();
+    await t.tapAt(center + const Offset(74, 0));
+    await t.pumpAndSettle();
+    expect(t.widget<Venue3DView>(venue).selectedIds, {2});
+    await press(t, find.text('Continue'));
+    expect(api.ids, [2]);
+    expect(api.updates, 1);
+    expect(find.byType(PaymentMethodsScreen), findsOneWidget);
+  });
+  testWidgets(
+      'direct map lets customers choose a specific chair without a pre-existing hold',
+      (t) async {
+    final api = FakeApi()..threeD = true;
+    await start(t, api);
+    await press(t, find.text('Seating Plan Layout'));
+    await t.tapAt(t.getCenter(find.byType(Venue3DView)));
+    await t.pumpAndSettle();
+    expect(t.widget<Venue3DView>(find.byType(Venue3DView)).selectedIds, {1});
+    expect(api.creates, 0);
+    await press(t, find.text('Continue'));
+    expect(api.ids, [1]);
+    expect(api.creates, 1);
+    expect(api.updates, 0);
+    expect(find.byType(PaymentMethodsScreen), findsOneWidget);
+  });
+  for (final threeD in [false, true]) {
+    testWidgets(
+        'zoomed ${threeD ? "3D" : "2D"} preview stays pinned on first and last chair',
+        (t) async {
+      final api = FakeApi()..threeD = threeD;
+      await start(t, api);
+      await press(t, find.text('Seating Plan Layout'));
+      final viewer = find.byType(InteractiveViewer);
+      final rect = t.getRect(viewer);
+      final controller =
+          t.widget<InteractiveViewer>(viewer).transformationController!;
+      final anchor = threeD
+          ? rect.center
+          : t.getCenter(find.byKey(const ValueKey('hall-plan'))) -
+              Offset(rect.width * 0.125, 0);
+      final local = anchor - rect.topLeft;
+      controller.value = Matrix4.identity()
+        ..setEntry(0, 0, 8)
+        ..setEntry(1, 1, 8)
+        ..setEntry(0, 3, rect.width / 2 - 8 * local.dx)
+        ..setEntry(1, 3, rect.height / 2 - 8 * local.dy);
+      await t.pumpAndSettle();
+      final original = controller.value.clone();
+      for (final selected in [true, false, true]) {
+        await t.tapAt(rect.center);
+        await t.pumpAndSettle();
+        final ids = threeD
+            ? t.widget<Venue3DView>(find.byType(Venue3DView)).selectedIds
+            : t.widget<HallPlan>(find.byType(HallPlan)).selected;
+        expect(ids, selected ? {threeD ? 1 : 2} : <int>{});
+        expect(t.getRect(viewer), rect);
+        expect(controller.value, original);
+        expect(find.text('Continue'), selected ? findsOneWidget : findsNothing);
+        expect(api.creates, 0);
+      }
+    });
+  }
+
+  testWidgets('number search selects the exact seat from the 2D plan',
+      (t) async {
+    final api = FakeApi();
+    await start(t, api);
+    await press(t, find.text('Seating Plan Layout'));
+    await press(t, find.byTooltip('Choose by seat number'));
+    await t.enterText(find.byType(TextField), 'S3');
+    await t.pumpAndSettle();
+    await press(t, find.widgetWithText(ListTile, 'S3'));
+    expect(t.widget<HallPlan>(find.byType(HallPlan)).selected, {4});
+    await press(t, find.text('Continue'));
+    expect(api.ids, [4]);
+  });
+  testWidgets('unchanged assignment skips update and leaving releases hold',
+      (t) async {
+    final api = FakeApi();
+    await start(t, api);
+    await press(t, find.byTooltip('Add VIP'));
+    await press(t, find.text('Continue'));
+    await press(t, find.text('Continue'));
+    expect(find.byType(PaymentMethodsScreen), findsOneWidget);
+    expect(api.updates, 0);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(api.releases, 1);
+    api.taken = true;
+    await t.pump(const Duration(seconds: 8));
+    await t.pump();
+    await t.pump(const Duration(seconds: 9));
+    await t.pumpAndSettle();
+    expect(find.text('Sold Out'), findsNWidgets(2));
+  });
+  testWidgets('multiple GA sections need no seat selection and share the limit',
+      (t) async {
+    final api = FakeApi();
+    await start(t, api);
+    await press(t, find.byTooltip('Add GA1'));
+    for (var i = 0; i < 11; i++) {
+      await press(t, find.byTooltip('Add GA2'));
+    }
+    expect(find.text('Maximum 12 tickets per booking.'), findsOneWidget);
+    await press(t, find.text('Continue'));
+    await press(t, find.text('Continue'));
+    expect(api.ga, {4: 1, 5: 11});
+    expect(api.updates, 0);
+    expect(find.byType(PaymentMethodsScreen), findsOneWidget);
+  });
+}
