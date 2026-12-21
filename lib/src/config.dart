@@ -6,7 +6,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 class Config {
   Config._();
   static const liveTest = bool.fromEnvironment('LIVE_TEST_PAYMENT');
-  static const demo = bool.fromEnvironment('DEMO_BOOKING');
 
   /// Base URL of the event-ticketing API.
   ///

@@ -54,7 +54,7 @@ void main() {
       '[Journey] Reserve event=1 started',
       '[Journey] Reserve event=1 completed booking=7 status=PENDING_PAYMENT quantity=1 amount=65.0 issued=1',
     ]);
-  }, skip: Config.demo);
+  });
 
   test('payment and errors preserve the result without printing payloads',
       () async {
@@ -82,5 +82,5 @@ void main() {
     await api.seatMap(1);
     await api.seatMap(1);
     expect(messages, isEmpty);
-  }, skip: Config.demo);
+  });
 }

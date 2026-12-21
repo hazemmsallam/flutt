@@ -19,20 +19,17 @@ class TicketingApp extends StatelessWidget {
       title: 'Ticketing',
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(),
-      builder: Config.demo || Config.liveTest
+      builder: Config.liveTest
           ? (context, child) => Column(children: [
                 const Material(
                     color: Color(0xff533516),
-                    child: const SafeArea(
+                    child: SafeArea(
                         bottom: false,
-                        child: const SizedBox(
+                        child: SizedBox(
                             width: double.infinity,
-                            child: const Text(
-                                Config.demo
-                                    ? 'DEMO • No real payments or valid tickets'
-                                    : 'Live reservations • Simulated payment',
+                            child: Text('Live reservations • Simulated payment',
                                 textAlign: TextAlign.center,
-                                style: const TextStyle(
+                                style: TextStyle(
                                     color: Colors.white, fontSize: 12))))),
                 Expanded(
                     child: MediaQuery.removePadding(
