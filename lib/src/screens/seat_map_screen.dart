@@ -83,12 +83,24 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
       booking?.seats.map((s) => s.seatId).whereType<int>().toSet() ?? <int>{};
   bool get _expired =>
       _ended || (_booking?.expiresAt?.isAfter(DateTime.now()) == false);
-  Map<int, int> get _ga => {
-        for (final section in _map.sections)
-          if (section.isGeneralAdmission &&
-              widget.quantities.containsKey(section.id))
-            section.id: widget.quantities[section.id]!
-      };
+  Map<int, int> get _ga {
+    // On resume the pricing page has no draft. Restore admission by section
+    // from the same reservation that supplies the assigned seats.
+    final lines = <int, int>{};
+    if (_booking != null) {
+      for (final line in _booking!.generalAdmission) {
+        final id = line.sectionId;
+        if (id != null) lines[id] = (lines[id] ?? 0) + line.quantity;
+      }
+    }
+    final amounts = lines.isEmpty ? widget.quantities : lines;
+    return {
+      for (final section in _map.sections)
+        if (section.isGeneralAdmission && (amounts[section.id] ?? 0) > 0)
+          section.id: amounts[section.id]!,
+    };
+  }
+
   Map<int, int> get _counts {
     final counts = _ga;
     for (final seat in _map.seats) {
@@ -169,25 +181,6 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
     }
   }
 
-  Future<void> _leave() async {
-    if (_busy) return;
-    final booking = _booking;
-    if (booking == null || _expired) {
-      Navigator.pop(context, false);
-      return;
-    }
-    setState(() => _busy = true);
-    try {
-      await DiagnosticsLog.step('Release hold booking=${booking.id}',
-          () => widget.api.cancel(booking.id));
-      if (mounted) Navigator.pop(context, false);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = false);
-      _snack('Could not release the hold. Please retry.');
-    }
-  }
-
   Future<void> _continue() async {
     if (_busy || !_complete) return;
     setState(() => _busy = true);
@@ -198,10 +191,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
             'Reserve event=${widget.event.id} tickets=$_count',
             () => widget.api.createBooking(widget.event.id, _selected.toList(),
                 generalAdmission: _ga));
-        if (!mounted) {
-          await widget.api.cancel(booking.id);
-          return;
-        }
+        if (!mounted) return;
         _booking = booking;
         _held = _ids(booking);
         setState(() {});
@@ -497,15 +487,10 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
     final counts = _counts;
     final hasSeats = _map.seats.isNotEmpty;
     return PopScope(
-        canPop: !_full && !_busy && (preview || _expired),
+        // Navigation leaves a pending hold intact until explicit cancellation or expiry.
+        canPop: !_full && !_busy,
         onPopInvokedWithResult: (didPop, result) {
-          if (!didPop) {
-            if (_full) {
-              _expand();
-            } else {
-              _leave();
-            }
-          }
+          if (!didPop && _full && !_busy) _expand();
         },
         child: Scaffold(
           backgroundColor: planBackground,
@@ -518,7 +503,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
                         Row(children: [
                           BackButton(
                               color: Colors.white,
-                              onPressed: _full ? _expand : _leave),
+                              onPressed: () => Navigator.maybePop(context)),
                           if (hasSeats)
                             Flexible(
                                 flex: 8,
@@ -579,7 +564,8 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
                                       onExpired: () {
                                         if (mounted) {
                                           if (!_ended && !_busy) {
-                                            DiagnosticsLog.event('Hold expired on map');
+                                            DiagnosticsLog.event(
+                                                'Hold expired on map');
                                           }
                                           setState(() => _ended = true);
                                         }

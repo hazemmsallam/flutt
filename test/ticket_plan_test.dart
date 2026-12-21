@@ -8,6 +8,7 @@ import 'package:ticketing_mobile/src/models/event_summary.dart';
 import 'package:ticketing_mobile/src/models/event_detail.dart';
 import 'package:ticketing_mobile/src/models/seat_map.dart';
 import 'package:ticketing_mobile/src/screens/event_detail_screen.dart';
+import 'package:ticketing_mobile/src/screens/events_screen.dart';
 import 'package:ticketing_mobile/src/screens/payment_methods_screen.dart';
 import 'package:ticketing_mobile/src/models/booking.dart';
 import 'package:ticketing_mobile/src/theme/app_theme.dart';
@@ -20,17 +21,57 @@ class FakeApi extends ApiClient {
   int? viewerVersion;
   bool sameNames = false;
   int limit = 12;
+  int gaStock = 20;
+  int get gaUnitTotal => 100;
   int creates = 0, updates = 0, releases = 0;
   Map<int, int> seated = {}, ga = {};
   List<int> ids = [];
+  int activeEventId = 1;
+  String status = 'PENDING_PAYMENT';
+  DateTime deadline = DateTime.now().add(const Duration(minutes: 7));
+
+  @override
+  Future<List<EventSummary>> availableEvents() async => [
+        EventSummary.fromJson({
+          'id': 1,
+          'name': 'Live',
+          'hallName': 'Hall',
+          'status': 'PUBLISHED'
+        }),
+      ];
+
+  @override
+  Future<List<Booking>> myBookings() async => [
+        if (ids.isNotEmpty || ga.isNotEmpty) result(),
+      ];
+
+  @override
+  Future<Booking> getBooking(int id) async {
+    expect(id, 42);
+    return result();
+  }
+
   Booking result() => Booking.fromJson({
         'id': 42,
-        'status': 'PENDING_PAYMENT',
-        'totalAmount': 320,
-        'expiresAt':
-            DateTime.now().add(const Duration(minutes: 7)).toIso8601String(),
+        'eventId': activeEventId,
+        'eventName': 'Live',
+        'status': status,
+        'quantity': ids.length + ga.values.fold<int>(0, (sum, n) => sum + n),
+        'totalAmount':
+            ids.fold<int>(0, (sum, id) => sum + (id <= 2 ? 120 : 100)) +
+                ga.values.fold<int>(0, (sum, n) => sum + n * gaUnitTotal),
+        'expiresAt': deadline.toIso8601String(),
         'seats': [
           for (final id in ids) {'seatId': id, 'label': 'S${id - 1}'}
+        ],
+        'generalAdmission': [
+          for (final line in ga.entries)
+            {
+              'sectionId': line.key,
+              'sectionName': line.key == 4 ? 'GA1' : 'GA2',
+              'quantity': line.value,
+              'totalAmount': line.value * gaUnitTotal,
+            }
         ]
       });
   @override
@@ -62,6 +103,7 @@ class FakeApi extends ApiClient {
   Future<Booking> cancel(int id) async {
     releases++;
     ids = [];
+    ga = {};
     return result();
   }
 
@@ -102,7 +144,7 @@ class FakeApi extends ApiClient {
               'available': i == 3 || i == 1 && taken
                   ? 0
                   : i > 3
-                      ? 20
+                      ? gaStock - (ga[i] ?? 0)
                       : 2,
               'bookingMode': i > 3 ? 'GENERAL_ADMISSION' : 'SEATED',
               'serviceFeePerTicket': 0,
@@ -572,7 +614,7 @@ void main() {
     await press(t, find.text('Continue'));
     expect(api.ids, [4]);
   });
-  testWidgets('unchanged assignment skips update and leaving releases hold',
+  testWidgets('back keeps the hold and explicit cancellation releases it once',
       (t) async {
     final api = FakeApi();
     await start(t, api);
@@ -585,6 +627,13 @@ void main() {
     await t.pumpAndSettle();
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
+    expect(api.releases, 0);
+    expect(find.text('S0'), findsOneWidget);
+    await press(t, find.text('Cancel hold'));
+    await press(t, find.text('Keep tickets'));
+    expect(api.releases, 0);
+    await press(t, find.text('Cancel hold'));
+    await press(t, find.text('Release tickets'));
     expect(api.releases, 1);
     api.taken = true;
     await t.pump(const Duration(seconds: 8));
@@ -593,6 +642,97 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Sold Out'), findsNWidgets(2));
   });
+  testWidgets(
+      'checkout to Events and back restores mixed selection and expiry without another hold',
+      (t) async {
+    final api = FakeApi()..gaStock = 1;
+    t.view.physicalSize = const Size(360, 850);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    await t.pumpWidget(
+        MaterialApp(theme: buildAppTheme(), home: EventsScreen(api: api)));
+    await t.pumpAndSettle();
+    await press(t, find.text('Live'));
+    await press(t, find.byTooltip('Add VIP'));
+    await press(t, find.byTooltip('Add GA1'));
+    await press(t, find.text('Continue'));
+    await press(t, find.text('Continue'));
+    expect(find.byType(PaymentMethodsScreen), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.text('S0'), findsOneWidget);
+    expect(find.text('GA1 × 1'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('Pending reservation'), findsOneWidget);
+    expect(api.releases, 0);
+    api.taken = true;
+    await press(t, find.text('Pending reservation'));
+    await press(t, find.textContaining('Resume booking'));
+    final plan = t.widget<HallPlan>(find.byType(HallPlan));
+    expect(plan.selected, {1});
+    expect(find.text('GA1 × 1'), findsOneWidget);
+    await press(t, find.text('Continue'));
+    final resumed = t
+        .widget<PaymentMethodsScreen>(find.byType(PaymentMethodsScreen))
+        .booking;
+    expect(resumed.id, 42);
+    expect(resumed.expiresAt, api.deadline);
+    expect(api.creates, 1);
+    expect(api.updates + api.releases, 0);
+  });
+
+  testWidgets(
+      'a pending seat can be restored on fresh open and edited on the same booking',
+      (t) async {
+    final api = FakeApi()..ids = [1];
+    await start(t, api);
+    await press(t, find.textContaining('Resume booking'));
+    final plan = t.widget<HallPlan>(find.byType(HallPlan));
+    plan.onSeat!(plan.map.seats[1]);
+    await t.pumpAndSettle();
+    await press(t, find.text('Continue'));
+    expect(api.ids, [1, 2]);
+    expect(api.creates + api.releases, 0);
+    expect(api.updates, 1);
+  });
+
+  for (final state in [
+    'CANCELLED',
+    'CONFIRMED',
+    'EXPIRED',
+    'elapsed',
+    'another event'
+  ]) {
+    testWidgets('does not restore a hold for $state', (t) async {
+      final api = FakeApi()..ids = [1];
+      if (state == 'elapsed') {
+        api.deadline = DateTime.now().subtract(const Duration(minutes: 1));
+      } else if (state == 'another event') {
+        api.activeEventId = 42;
+      } else {
+        api.status = state;
+      }
+      await start(t, api);
+      expect(find.textContaining('Resume booking'), findsNothing);
+      expect(find.byTooltip('Add VIP'), findsOneWidget);
+    });
+  }
+
+  testWidgets('a reservation cancelled elsewhere is rechecked before reopening',
+      (t) async {
+    final api = FakeApi()..ga = {4: 2};
+    await start(t, api);
+    api.status = 'CANCELLED';
+    await press(t, find.textContaining('Resume booking'));
+    expect(find.byType(SeatMapScreen), findsNothing);
+    expect(find.textContaining('Resume booking'), findsNothing);
+    expect(api.creates + api.updates + api.releases, 0);
+  });
+
   testWidgets('multiple GA sections need no seat selection and share the limit',
       (t) async {
     final api = FakeApi();

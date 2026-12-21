@@ -4,10 +4,12 @@ import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
 import '../diagnostics/diagnostics_log.dart';
+import '../models/booking.dart';
 import '../models/event_detail.dart';
 import '../models/event_summary.dart';
 import '../models/seat_map.dart';
 import '../theme/app_theme.dart';
+import '../widgets/countdown.dart';
 import '../widgets/ticket_plan.dart';
 import 'events_screen.dart';
 import 'seat_map_screen.dart';
@@ -31,6 +33,8 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   SeatMap? _latestMap;
   bool _expanded = false;
   final _quantities = <int, int>{};
+  Booking? _hold;
+  bool _checkingHold = true;
   bool _opening = false;
   bool _refreshing = false;
   Timer? _poll;
@@ -38,12 +42,71 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   @override
   void initState() {
     super.initState();
+    _loadHold();
     _poll = Timer.periodic(const Duration(seconds: 8), (_) => _refresh());
+  }
+
+  Future<void> _loadHold() async {
+    try {
+      final active = await _api.activeHold();
+      if (!mounted) return;
+      setState(() {
+        _hold = active;
+        if (active?.eventId == widget.event.id) _quantities.clear();
+      });
+    } catch (_) {
+      // Public pricing remains usable if booking history is temporarily offline.
+    } finally {
+      if (mounted && _checkingHold) setState(() => _checkingHold = false);
+    }
+  }
+
+  void _expire(Booking hold) {
+    if (!mounted || _hold != hold) return;
+    setState(() => _hold = null);
+    _refresh();
+  }
+
+  Future<void> _cancelHold(Booking hold) async {
+    final cancel = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Cancel this hold?'),
+        content:
+            const Text('Your tickets will be released for others to book.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Keep tickets')),
+          TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Release tickets')),
+        ],
+      ),
+    );
+    if (!mounted || cancel != true || _hold != hold || _opening) return;
+    setState(() => _opening = true);
+    try {
+      await DiagnosticsLog.step(
+          'Release hold booking=${hold.id}', () => _api.cancel(hold.id));
+      if (mounted) setState(() => _hold = null);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _opening = false);
+        await _refresh();
+      }
+    }
   }
 
   @override
   void dispose() {
     _poll?.cancel();
+    if (widget.api == null) _api.close();
     super.dispose();
   }
 
@@ -89,31 +152,55 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   }
 
   Future<void> _open(SeatMap map, {bool preview = false}) async {
-    if (_opening) return;
+    if (_opening || _checkingHold) return;
+    final active = _hold;
+    if (active != null &&
+        active.hasActiveHold &&
+        active.eventId != widget.event.id) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(
+              'Finish or cancel your reservation for ${active.eventName} first.')));
+      return;
+    }
     setState(() => _opening = true);
     final quantities = Map<int, int>.of(_quantities);
-    if (preview) DiagnosticsLog.event('Map preview event=${widget.event.id}');
     try {
-      final booking = preview
-          ? null
-          : await DiagnosticsLog.step(
-              'Reserve by section event=${widget.event.id}',
-              () => _api.createBooking(widget.event.id, const [],
-                      seatedSections: {
-                        for (final s in map.sections)
-                          if (!s.isGeneralAdmission &&
-                              quantities.containsKey(s.id))
-                            s.id: quantities[s.id]!
-                      },
-                      generalAdmission: {
-                        for (final s in map.sections)
-                          if (s.isGeneralAdmission &&
-                              quantities.containsKey(s.id))
-                            s.id: quantities[s.id]!
-                      }));
-      if (!mounted) {
-        if (booking != null) await _api.cancel(booking.id);
-        return;
+      Booking? booking;
+      if (active != null &&
+          active.hasActiveHold &&
+          active.eventId == widget.event.id) {
+        final fresh = await DiagnosticsLog.step(
+            'Resume booking=${active.id}', () => _api.getBooking(active.id));
+        if (!mounted) return;
+        if (!fresh.hasActiveHold ||
+            fresh.id != active.id ||
+            fresh.eventId != widget.event.id) {
+          _expire(active);
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('This reservation is no longer pending.')));
+          return;
+        }
+        booking = fresh;
+      } else if (preview) {
+        DiagnosticsLog.event('Map preview event=${widget.event.id}');
+      } else {
+        booking = await DiagnosticsLog.step(
+            'Reserve by section event=${widget.event.id}',
+            () =>
+                _api.createBooking(widget.event.id, const [], seatedSections: {
+                  for (final s in map.sections)
+                    if (!s.isGeneralAdmission && quantities.containsKey(s.id))
+                      s.id: quantities[s.id]!
+                }, generalAdmission: {
+                  for (final s in map.sections)
+                    if (s.isGeneralAdmission && quantities.containsKey(s.id))
+                      s.id: quantities[s.id]!
+                }));
+      }
+      if (!mounted) return;
+      if (booking != null) {
+        _hold = booking;
+        _quantities.clear();
       }
       final completed = await Navigator.push<bool>(
           context,
@@ -124,8 +211,19 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                   initialMap: map,
                   quantities: preview ? const {} : quantities,
                   booking: booking)));
-      if (completed == true) _quantities.clear();
+      if (!mounted) return;
+      if (completed == true) {
+        _hold = null;
+        _quantities.clear();
+      } else {
+        // The map may have created or edited the hold before checkout.
+        await _loadHold();
+      }
     } catch (error) {
+      if (error is ApiException &&
+          (error.statusCode == 409 || error.statusCode == 404)) {
+        await _loadHold();
+      }
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(error.toString())));
@@ -144,6 +242,11 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       builder: (context, snap) {
         final event = widget.event;
         final map = _latestMap ?? snap.data;
+        final active = _hold;
+        final hold =
+            active != null && active.eventId == event.id && active.hasActiveHold
+                ? active
+                : null;
         final count = _quantities.values.fold<int>(0, (a, b) => a + b);
         final currency = event.currency ?? 'JOD';
         final soldOut = event.status == 'SOLD_OUT';
@@ -220,6 +323,21 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                               else
                                 const Center(
                                     child: CircularProgressIndicator()),
+                            ] else if (hold != null) ...[
+                              Text('Your selection',
+                                  style:
+                                      Theme.of(context).textTheme.titleMedium),
+                              const SizedBox(height: 8),
+                              Wrap(spacing: 6, runSpacing: 6, children: [
+                                for (final seat in hold.seats)
+                                  Chip(
+                                      label: Text(hold.labels
+                                          .seat(seat.sectionId, seat.label))),
+                                for (final line in hold.generalAdmission)
+                                  Chip(
+                                      label: Text(
+                                          '${hold.labels(line.sectionId, line.sectionName)} × ${line.quantity}')),
+                              ]),
                             ] else ...[
                               SizedBox(
                                   width: double.infinity,
@@ -231,7 +349,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                                           shape: RoundedRectangleBorder(
                                               borderRadius:
                                                   BorderRadius.circular(8))),
-                                      onPressed: _opening
+                                      onPressed: _opening || _checkingHold
                                           ? null
                                           : () => _open(map, preview: true),
                                       icon: const Icon(Icons.event_seat),
@@ -277,13 +395,43 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                     top: MediaQuery.paddingOf(context).top + 4,
                     child: const BackButton(color: Colors.white)),
               ]),
-              bottomNavigationBar: count == 0 || map == null
-                  ? null
-                  : TicketTotal(
-                      busy: _opening,
-                      total: totalDue(map, _quantities),
-                      currency: currency,
-                      onContinue: ready ? () => _open(map) : null),
+              bottomNavigationBar: hold != null
+                  ? SafeArea(
+                      minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        Row(children: [
+                          const Icon(Icons.timer_outlined,
+                              color: ticketOrange, size: 18),
+                          const SizedBox(width: 6),
+                          Expanded(
+                              child: Countdown(
+                                  key: ValueKey(hold.id),
+                                  expiresAt: hold.expiresAt!,
+                                  style: const TextStyle(fontSize: 14),
+                                  onExpired: () => _expire(hold))),
+                          TextButton(
+                              onPressed:
+                                  _opening ? null : () => _cancelHold(hold),
+                              child: const Text('Cancel hold')),
+                        ]),
+                        SizedBox(
+                            width: double.infinity,
+                            child: FilledButton(
+                                onPressed: _opening || map == null
+                                    ? null
+                                    : () => _open(map),
+                                child: Text(
+                                    'Resume booking · ${amount(hold.totalAmount)} ${hold.currency}'))),
+                      ]))
+                  : count == 0 || map == null
+                      ? null
+                      : TicketTotal(
+                          busy: _opening,
+                          total: totalDue(map, _quantities),
+                          currency: currency,
+                          onContinue: ready && !_checkingHold
+                              ? () => _open(map)
+                              : null),
             ));
       });
 }

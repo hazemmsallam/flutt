@@ -121,6 +121,16 @@ class ApiClient {
         .toList();
   }
 
+  // One hold per customer. Always use the current session, including after
+  // the host app has switched accounts or the user has paid elsewhere.
+  Future<Booking?> activeHold() async {
+    final bookings = await myBookings().timeout(const Duration(seconds: 8));
+    for (final booking in bookings) {
+      if (booking.eventId != null && booking.hasActiveHold) return booking;
+    }
+    return null;
+  }
+
   Future<PaymentResult> pay(int id) async {
     final res = await _http.post(_uri('/api/bookings/$id/payment'),
         headers: await _bookingHeaders());

@@ -4,32 +4,64 @@ import 'package:intl/intl.dart';
 import '../api/api_client.dart';
 import '../config.dart';
 import '../diagnostics/diagnostics_log.dart';
+import '../models/booking.dart';
 import '../models/event_summary.dart';
 import '../theme/app_theme.dart';
+import '../widgets/countdown.dart';
 import 'bookings_screen.dart';
 import 'event_detail_screen.dart';
 
 class EventsScreen extends StatefulWidget {
-  const EventsScreen({super.key});
+  const EventsScreen({super.key, this.api});
+  final ApiClient? api;
   @override
   State<EventsScreen> createState() => _EventsScreenState();
 }
 
 class _EventsScreenState extends State<EventsScreen> {
-  final _api = ApiClient();
+  late final _api = widget.api ?? ApiClient();
   late Future<List<EventSummary>> _future;
   String _query = '';
   String _category = 'All';
+  Booking? _hold;
+  int _lookup = 0;
+
+  Future<void> _refreshHold() async {
+    final request = ++_lookup;
+    try {
+      final hold = await _api.activeHold();
+      if (mounted && request == _lookup) setState(() => _hold = hold);
+    } catch (_) {
+      // A failed personal request must not interrupt the public events feed.
+      if (mounted && request == _lookup) setState(() => _hold = null);
+    }
+  }
+
+  Future<void> _openEvent(EventSummary event) async {
+    await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+            builder: (_) => EventDetailScreen(event: event, api: _api)));
+    if (mounted) await _refreshHold();
+  }
+
+  @override
+  void dispose() {
+    if (widget.api == null) _api.close();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
     _future = DiagnosticsLog.step('Events', _api.availableEvents);
+    _refreshHold();
   }
 
   Future<void> _reload() async {
     setState(
         () => _future = DiagnosticsLog.step('Events', _api.availableEvents));
+    _refreshHold();
     await _future;
   }
 
@@ -40,6 +72,9 @@ class _EventsScreenState extends State<EventsScreen> {
           future: _future,
           builder: (context, snapshot) {
             final events = snapshot.data ?? <EventSummary>[];
+            final hold = _hold;
+            final heldEvent =
+                events.where((e) => e.id == hold?.eventId).firstOrNull;
             final categories = [
               'All',
               ...{
@@ -54,7 +89,7 @@ class _EventsScreenState extends State<EventsScreen> {
                       e.hallName.toLowerCase().contains(q) ||
                       (e.category?.toLowerCase().contains(q) ?? false));
             }).toList();
-            return RefreshIndicator(
+            final feed = RefreshIndicator(
               onRefresh: _reload,
               child: CustomScrollView(slivers: [
                 SliverToBoxAdapter(
@@ -71,10 +106,13 @@ class _EventsScreenState extends State<EventsScreen> {
                                       fontWeight: FontWeight.w900))),
                           IconButton.filledTonal(
                             tooltip: 'My tickets',
-                            onPressed: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                    builder: (_) => const BookingsScreen())),
+                            onPressed: () async {
+                              await Navigator.push<void>(
+                                  context,
+                                  MaterialPageRoute(
+                                      builder: (_) => const BookingsScreen()));
+                              if (mounted) await _refreshHold();
+                            },
                             icon:
                                 const Icon(Icons.confirmation_number_outlined),
                           ),
@@ -126,25 +164,56 @@ class _EventsScreenState extends State<EventsScreen> {
                     sliver: SliverList.separated(
                       itemCount: filtered.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 18),
-                      itemBuilder: (_, i) => _EventCard(event: filtered[i]),
+                      itemBuilder: (_, i) => _EventCard(
+                          event: filtered[i],
+                          onTap: () => _openEvent(filtered[i])),
                     ),
                   ),
               ]),
             );
+            return Column(children: [
+              Expanded(child: feed),
+              if (hold != null && hold.hasActiveHold && heldEvent != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+                  child: ListTile(
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                    tileColor: AppColors.surface,
+                    leading: const Icon(Icons.timer_outlined,
+                        color: AppColors.orange),
+                    title: const Text('Pending reservation'),
+                    subtitle: Text(heldEvent.name,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    trailing: Countdown(
+                      key: ValueKey(hold.id),
+                      expiresAt: hold.expiresAt!,
+                      style: const TextStyle(
+                          color: AppColors.orange, fontSize: 13),
+                      onExpired: () {
+                        if (mounted && _hold == hold) {
+                          setState(() => _hold = null);
+                        }
+                      },
+                    ),
+                    onTap: () => _openEvent(heldEvent),
+                  ),
+                ),
+            ]);
           },
         )),
       );
 }
 
 class _EventCard extends StatelessWidget {
-  const _EventCard({required this.event});
+  const _EventCard({required this.event, required this.onTap});
+  final VoidCallback onTap;
   final EventSummary event;
 
   @override
   Widget build(BuildContext context) => InkWell(
         borderRadius: BorderRadius.circular(20),
-        onTap: () => Navigator.push(context,
-            MaterialPageRoute(builder: (_) => EventDetailScreen(event: event))),
+        onTap: onTap,
         child: Container(
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(

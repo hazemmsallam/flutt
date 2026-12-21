@@ -4,6 +4,7 @@ import 'section_labels.dart';
 class Booking {
   Booking({
     required this.id,
+    this.eventId,
     required this.eventName,
     this.eventStartAt,
     this.eventImageUrl,
@@ -20,6 +21,7 @@ class Booking {
   });
 
   final int id;
+  final int? eventId;
   final String eventName;
   final DateTime? eventStartAt;
   final String? eventImageUrl;
@@ -41,6 +43,8 @@ class Booking {
   });
 
   bool get isPending => status == 'PENDING_PAYMENT' || status == 'PENDING';
+  bool get hasActiveHold =>
+      isPending && (expiresAt?.isAfter(DateTime.now()) ?? false);
   bool get isConfirmed => status == 'CONFIRMED';
   bool isUpcoming(DateTime now) =>
       isConfirmed && (eventStartAt?.isAfter(now) ?? false);
@@ -52,6 +56,7 @@ class Booking {
 
   factory Booking.fromJson(Map<String, dynamic> j) => Booking(
         id: j['id'] as int,
+        eventId: j['eventId'] as int?,
         eventName: (j['eventName'] ?? '') as String,
         eventStartAt: _date(j['eventStartAt']),
         eventImageUrl: j['eventImageUrl'] as String?,
