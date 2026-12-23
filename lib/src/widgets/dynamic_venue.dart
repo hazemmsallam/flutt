@@ -19,7 +19,9 @@ class VenueSession {
   String? _geometry;
 
   String update(SeatMap map, Set<int> selected, Set<int> held,
-      {Map<int, int>? gaQuantities}) {
+      {Map<int, int>? gaQuantities,
+      Set<int> selectedTables = const {},
+      Set<int> heldTables = const {}}) {
     final geometry = identical(_map, map) ? _geometry! : venueTourJson(map);
     final changed = geometry != _geometry;
     _map = map;
@@ -36,16 +38,34 @@ class VenueSession {
           if (section.isGeneralAdmission)
             'section:${section.id}': gaQuantities[section.id] ?? 0
     };
+    final freeTables = {
+      for (final t in map.offers)
+        if (t.selectable || heldTables.contains(t.id)) t.id
+    };
+    bool seatAvailable(Seat seat) {
+      final table = map.tableBySeat[seat.id];
+      return table == null
+          ? priced.contains(seat.sectionId) &&
+              (seat.selectable || held.contains(seat.id))
+          : freeTables.contains(table.id);
+    }
+
     return jsonEncode({
       'type': changed ? 'layout' : 'state',
       if (changed) ...{'version': 1, 'layout': jsonDecode(geometry)},
       if (admissions.isNotEmpty) 'admissions': admissions,
-      'selected': selected.toList(),
+      if (map.offers.isNotEmpty) ...{
+        'selectedTableIds': selectedTables.toList(),
+        'availableTableIds': freeTables.toList(),
+      },
+      'selected': [
+        ...selected,
+        for (final t in map.offers)
+          if (selectedTables.contains(t.id)) ...t.seatIds
+      ],
       'available': [
         for (final seat in map.seats)
-          if (priced.contains(seat.sectionId) &&
-              (seat.selectable || held.contains(seat.id)))
-            seat.id
+          if (seatAvailable(seat)) seat.id
       ]
     });
   }
@@ -62,6 +82,18 @@ class VenueSession {
       if (seat.id == id) return seat;
     }
     return null;
+  }
+
+  int? requestedTable(Map<String, dynamic> message) {
+    final id = message['tableId'];
+    if (message.length != 2 ||
+        message['type'] != 'toggleTable' ||
+        id is! int ||
+        id <= 0 ||
+        id > 9007199254740991) {
+      return null;
+    }
+    return _map?.offersById[id]?.id;
   }
 
   VenueSection? requestedSection(Map<String, dynamic> message) {
@@ -85,12 +117,17 @@ class DynamicVenue extends StatefulWidget {
       required this.selected,
       required this.held,
       required this.onToggle,
+      this.selectedTables = const {},
+      this.heldTables = const {},
+      this.onTableTap,
       this.gaQuantities = const {},
       this.onSectionTap,
       required this.fallback});
   final SeatMap map;
   final Set<int> selected, held;
   final ValueChanged<Seat> onToggle;
+  final Set<int> selectedTables, heldTables;
+  final ValueChanged<int>? onTableTap;
   final Map<int, int> gaQuantities;
   final ValueChanged<VenueSection>? onSectionTap;
   final Widget fallback;
@@ -187,6 +224,8 @@ class DynamicVenueState extends State<DynamicVenue> {
     } else if (_ready &&
         (oldWidget.map != widget.map ||
             !mapEquals(_sentAdmissions, _admissions) ||
+            !setEquals(oldWidget.selectedTables, widget.selectedTables) ||
+            !setEquals(oldWidget.heldTables, widget.heldTables) ||
             !setEquals(oldWidget.selected, widget.selected) ||
             !setEquals(oldWidget.held, widget.held))) {
       _sync();
@@ -230,6 +269,11 @@ class DynamicVenueState extends State<DynamicVenue> {
               final seat = _session.requestedSeat(message);
               if (seat != null) widget.onToggle(seat);
             }
+          case 'toggleTable':
+            if (_rendered && ModalRoute.of(context)?.isCurrent == true) {
+              final id = _session.requestedTable(message);
+              if (id != null) widget.onTableTap?.call(id);
+            }
           case 'chooseAdmission':
             if (_rendered && ModalRoute.of(context)?.isCurrent == true) {
               final section = _session.requestedSection(message);
@@ -261,7 +305,9 @@ class DynamicVenueState extends State<DynamicVenue> {
     unawaited(_invoke(
         'send',
         _session.update(widget.map, widget.selected, widget.held,
-            gaQuantities: admissions)));
+            gaQuantities: admissions,
+            selectedTables: widget.selectedTables,
+            heldTables: widget.heldTables)));
   }
 
   bool camera(String action, {int? seatId}) {

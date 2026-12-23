@@ -206,7 +206,11 @@ class _BookingCard extends StatelessWidget {
       if (venue != null && venue.isNotEmpty) venue,
       if (date != null) DateFormat('d MMM yyyy').format(date),
     ].join(' - ');
-    final unit = booking.generalAdmission.isNotEmpty ? 'Ticket' : 'Seat';
+    final unit = booking.tables.isNotEmpty
+        ? 'Guest'
+        : booking.generalAdmission.isNotEmpty
+            ? 'Ticket'
+            : 'Seat';
     return Material(
       color: _cardColor,
       clipBehavior: Clip.antiAlias,

@@ -85,8 +85,8 @@ class _AdmissionTicketScreenState extends State<AdmissionTicketScreen> {
     final section = ticket.sectionName.isEmpty
         ? (ticket.seatLabel == null ? 'General admission' : 'Seat')
         : booking.labels(ticket.sectionId, ticket.sectionName);
-    final label =
-        ticket.seatLabel == null ? section : '$section - ${ticket.seatLabel}';
+    final label = ticket.tableDescription ??
+        (ticket.seatLabel == null ? section : '$section - ${ticket.seatLabel}');
     const orange = Color(0xFFFF7500);
     final shape =
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(8));
@@ -206,7 +206,11 @@ class _TicketPass extends StatelessWidget {
                   children: [
                     Expanded(
                         child: _TicketField(
-                            ticket.seatLabel == null ? 'Section' : 'Seat',
+                            ticket.tableId != null
+                                ? 'Table'
+                                : ticket.seatLabel == null
+                                    ? 'Section'
+                                    : 'Seat',
                             label)),
                     const SizedBox(width: 12),
                     Expanded(

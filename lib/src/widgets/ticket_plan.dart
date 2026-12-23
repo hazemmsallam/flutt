@@ -211,6 +211,9 @@ class HallPlan extends StatelessWidget {
       required this.map,
       required this.selected,
       this.held = const {},
+      this.selectedTables = const {},
+      this.heldTables = const {},
+      this.onTableTap,
       this.gaQuantities = const {},
       this.admissionStock = const {},
       this.onSectionTap,
@@ -219,6 +222,8 @@ class HallPlan extends StatelessWidget {
   final Set<int> selected;
   final Set<int> held;
   final ValueChanged<Seat>? onSeat;
+  final Set<int> selectedTables, heldTables;
+  final ValueChanged<int>? onTableTap;
   final ValueChanged<VenueSection>? onSectionTap;
   final Map<int, int> gaQuantities, admissionStock;
   @override
@@ -234,7 +239,9 @@ class HallPlan extends StatelessWidget {
                     child: GestureDetector(
               key: const ValueKey('hall-plan'),
               behavior: HitTestBehavior.opaque,
-              onTapUp: onSeat == null && onSectionTap == null
+              onTapUp: onSeat == null &&
+                      onSectionTap == null &&
+                      onTableTap == null
                   ? null
                   : (details) {
                       final p = details.localPosition / scale;
@@ -245,8 +252,37 @@ class HallPlan extends StatelessWidget {
                                 s.w / 2 &&
                             (d.dy * math.cos(a) - d.dx * math.sin(a)).abs() <=
                                 s.h / 2) {
-                          onSeat?.call(s);
+                          final table = map.tableBySeat[s.id];
+                          if (table != null) {
+                            onTableTap?.call(table.id);
+                          } else {
+                            onSeat?.call(s);
+                          }
                           return;
+                        }
+                      }
+                      if (onTableTap != null) {
+                        for (final t in map.tables.reversed) {
+                          if (t.objectType != 'TABLE' ||
+                              !map.offersById.containsKey(t.id) ||
+                              t.w <= 0 ||
+                              t.d <= 0) {
+                            continue;
+                          }
+                          final d = p - Offset(t.x + t.w / 2, t.y + t.d / 2);
+                          final a = t.rotation * math.pi / 180;
+                          final x = (d.dx * math.cos(a) + d.dy * math.sin(a)) *
+                              2 /
+                              t.w;
+                          final y = (d.dy * math.cos(a) - d.dx * math.sin(a)) *
+                              2 /
+                              t.d;
+                          if (t.shape == TableShape.circle
+                              ? x * x + y * y <= 1
+                              : x.abs() <= 1 && y.abs() <= 1) {
+                            onTableTap!(t.id!);
+                            return;
+                          }
                         }
                       }
                       if (onSectionTap == null) return;
@@ -269,6 +305,8 @@ class HallPlan extends StatelessWidget {
                       scale,
                       selected,
                       held,
+                      selectedTables,
+                      heldTables,
                       Map.of(gaQuantities),
                       admissionStock,
                       Directionality.of(context))),
@@ -277,8 +315,17 @@ class HallPlan extends StatelessWidget {
 }
 
 class _PlanPainter extends CustomPainter {
-  _PlanPainter(this.map, this.scale, this.selected, this.held,
-      this.gaQuantities, this.admissionStock, this.textDirection);
+  _PlanPainter(
+      this.map,
+      this.scale,
+      this.selected,
+      this.held,
+      this.selectedTables,
+      this.heldTables,
+      this.gaQuantities,
+      this.admissionStock,
+      this.textDirection);
+  final Set<int> selectedTables, heldTables;
   final Set<int> held;
   final SeatMap map;
   final double scale;
@@ -317,15 +364,26 @@ class _PlanPainter extends CustomPainter {
           canvas, map, s, scale, gaQuantities[s.id] ?? 0, textDirection,
           stock: admissionStock[s.id]);
     }
-    VenueFurniturePainter(map: map, scale: scale, drawSeats: false)
+    VenueFurniturePainter(
+            map: map,
+            scale: scale,
+            drawSeats: false,
+            selectedTables: selectedTables,
+            heldTables: heldTables)
         .paint(canvas, size);
     final paint = Paint();
     final colors = {for (final s in map.sections) s.id: sectionColor(s)};
     for (final s in map.seats) {
-      final chosen = selected.contains(s.id);
+      final table = map.tableBySeat[s.id];
+      final chosen = table == null
+          ? selected.contains(s.id)
+          : selectedTables.contains(table.id);
+      final available = table == null
+          ? s.selectable || held.contains(s.id)
+          : table.selectable || heldTables.contains(table.id);
       paint.color = chosen
           ? ticketOrange
-          : !s.selectable && !held.contains(s.id)
+          : !available
               ? Colors.grey
               : colors[s.sectionId] ?? Colors.white;
       final w = s.w * scale * .9, h = s.h * scale * .9;
@@ -352,6 +410,8 @@ class _PlanPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_PlanPainter old) =>
+      old.selectedTables != selectedTables ||
+      old.heldTables != heldTables ||
       old.map != map ||
       old.scale != scale ||
       old.selected != selected ||

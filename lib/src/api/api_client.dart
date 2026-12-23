@@ -73,6 +73,7 @@ class ApiClient {
 
   Future<Booking> createBooking(int eventId, List<int> seatIds,
       {Map<int, int> seatedSections = const {},
+      List<int> tableIds = const [],
       Map<int, int> generalAdmission = const {}}) async {
     final res = await _http.post(
       _uri('/api/bookings'),
@@ -80,6 +81,7 @@ class ApiClient {
       body: jsonEncode({
         'eventId': eventId,
         'seatIds': seatIds,
+        if (tableIds.isNotEmpty) 'tableIds': tableIds,
         if (seatedSections.isNotEmpty)
           'seatedSections': seatedSections.entries
               .map((e) => {'sectionId': e.key, 'quantity': e.value})
@@ -93,11 +95,13 @@ class ApiClient {
   }
 
   Future<Booking> changeItems(
-      int id, List<int> seatIds, Map<int, int> generalAdmission) async {
+      int id, List<int> seatIds, Map<int, int> generalAdmission,
+      {List<int>? tableIds}) async {
     final res = await _http.put(_uri('/api/bookings/$id/items'),
         headers: await _bookingHeaders(),
         body: jsonEncode({
           'seatIds': seatIds,
+          if (tableIds != null) 'tableIds': tableIds,
           'generalAdmission': [
             for (final e in generalAdmission.entries)
               {'sectionId': e.key, 'quantity': e.value}

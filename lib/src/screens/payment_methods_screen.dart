@@ -44,8 +44,7 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
           'Load tickets booking=${booking.id}',
           () => _api.getBooking(booking.id));
       if (!mounted) return;
-      if (confirmed.isConfirmed &&
-          confirmed.tickets.length == confirmed.quantity) {
+      if (confirmed.ticketsReady) {
         DiagnosticsLog.event(
             'Confirmation ready tickets=${confirmed.tickets.length}');
         Navigator.pop(context, confirmed);
@@ -102,6 +101,29 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
                         TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
               ),
               const SizedBox(height: 28),
+              if (widget.booking.tables.isNotEmpty) ...[
+                for (final table in widget.booking.tables)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                        '${table.name} · ${table.party} · ${table.passes}'),
+                  ),
+                if (widget.booking.seats.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                        'Seats · ${widget.booking.seats.map((s) => widget.booking.labels.seat(s.sectionId, s.label)).join(", ")}'),
+                  ),
+                for (final line in widget.booking.generalAdmission)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text('${line.sectionName} × ${line.quantity}'),
+                  ),
+                Text(
+                    'Total • ${widget.booking.totalAmount.toStringAsFixed(2)} ${widget.booking.currency}',
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 18),
+              ],
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 4),
                 child: Text('Select Payment Method',

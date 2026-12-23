@@ -110,11 +110,22 @@ class _BookingScreenState extends State<BookingScreen> {
                 Card(
                   child: Column(
                     children: [
+                      for (final table in b.tables)
+                        ListTile(
+                          dense: true,
+                          leading: const Icon(Icons.table_restaurant_outlined,
+                              size: 20),
+                          title: Text(table.name),
+                          subtitle: Text('${table.party} · ${table.passes}'),
+                          trailing: Text(
+                              '${table.price?.toStringAsFixed(2) ?? "—"} ${b.currency}'),
+                        ),
                       for (final s in b.seats)
                         ListTile(
                           dense: true,
                           leading: const Icon(Icons.event_seat, size: 20),
-                          title: Text('${b.labels(s.sectionId, s.sectionName)} · ${s.label}'),
+                          title: Text(
+                              '${b.labels(s.sectionId, s.sectionName)} · ${s.label}'),
                           trailing: Text(
                               '${s.price.toStringAsFixed(2)} ${s.currency}'),
                         ),
@@ -339,12 +350,17 @@ class _PaymentDetails extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Column(
                 children: [
+                  for (final table in booking.tables)
+                    _AmountRow(
+                      label: '${table.name} · ${table.party}',
+                      amount: table.price == null ? '—' : money(table.price!),
+                    ),
                   for (final line in sections.values)
                     _AmountRow(
                       label: '${line.name}  ·  ×${line.quantity}',
                       amount: money(line.amount),
                     ),
-                  if (sections.isNotEmpty)
+                  if (booking.tables.isNotEmpty || sections.isNotEmpty)
                     const Divider(height: 1, color: Color(0xFF343434)),
                   _AmountRow(
                     label: 'Service Fee',

@@ -26,13 +26,19 @@ class AdmissionTicketCard extends StatelessWidget {
       ),
       child: ListTile(
         leading: Icon(
-            seat == null ? Icons.confirmation_number : Icons.event_seat,
+            ticket.tableId != null
+                ? Icons.table_restaurant_outlined
+                : seat == null
+                    ? Icons.confirmation_number
+                    : Icons.event_seat,
             color: const Color(0xFFA3BD61),
             size: 27),
         title: Text(
             seat == null ? '#${ticket.number}' : '$seat - #${ticket.number}',
             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
-        subtitle: Text(section.isEmpty ? 'General admission' : section,
+        subtitle: Text(
+            ticket.tableDescription ??
+                (section.isEmpty ? 'General admission' : section),
             style: const TextStyle(fontSize: 12, color: Color(0xFFA7A8AD))),
         trailing: const Icon(Icons.chevron_right, size: 19),
         onTap: () => Navigator.of(context).push<void>(

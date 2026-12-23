@@ -49,7 +49,7 @@ private fun trustedOrigin(raw: String?): String? {
     return "${uri.scheme}://${uri.rawAuthority}"
 }
 
-// The page can identify a seat or ask Flutter to open a section picker.
+// The page can identify a table, seat or admission section.
 // Quantities, reservations and payments stay on the Flutter side.
 private fun validatedMessage(raw: String): String? {
     if (raw.length !in 1..256) return null
@@ -57,8 +57,12 @@ private fun validatedMessage(raw: String): String? {
     return when (val type = json.opt("type")) {
         "ready" -> if (json.length() == 2 && json.opt("version") == 1)
             """{"type":"ready","version":1}""" else null
-        "toggleSeat", "chooseAdmission" -> {
-            val field = if (type == "toggleSeat") "seatId" else "sectionId"
+        "toggleSeat", "chooseAdmission", "toggleTable" -> {
+            val field = when (type) {
+                "toggleSeat" -> "seatId"
+                "toggleTable" -> "tableId"
+                else -> "sectionId"
+            }
             val id = json.opt(field)
             if (json.length() != 2 || (id !is Int && id !is Long) ||
                 (id as Number).toLong() !in 1..9007199254740991L) return null

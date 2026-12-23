@@ -381,6 +381,8 @@ class VenueFurniturePainter extends CustomPainter {
     this.origin = Offset.zero,
     this.focusedId,
     this.drawSeats = true,
+    this.selectedTables = const {},
+    this.heldTables = const {},
   });
 
   final SeatMap map;
@@ -388,6 +390,7 @@ class VenueFurniturePainter extends CustomPainter {
   final Offset origin;
   final int? focusedId;
   final bool drawSeats;
+  final Set<int> selectedTables, heldTables;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -421,7 +424,6 @@ class VenueFurniturePainter extends CustomPainter {
         );
       }
     }
-    paint.color = const Color(0xFFE5E7EB);
     for (final t in map.tables) {
       if (t.w <= 0 || t.d <= 0) continue;
       final center = Offset(t.x + t.w / 2, t.y + t.d / 2) * scale;
@@ -435,6 +437,15 @@ class VenueFurniturePainter extends CustomPainter {
         canvas.restore();
         continue;
       }
+      final offer = map.offersById[t.id];
+      final chosen = offer != null && selectedTables.contains(t.id);
+      final blocked =
+          offer != null && !offer.selectable && !heldTables.contains(t.id);
+      paint.color = chosen
+          ? const Color(0xFFFF7900)
+          : blocked
+              ? Colors.grey
+              : const Color(0xFFE5E7EB);
       if (t.shape == TableShape.circle) {
         canvas.drawOval(rect, paint);
       } else {
@@ -444,7 +455,9 @@ class VenueFurniturePainter extends CustomPainter {
             paint);
       }
       canvas.restore();
-      final label = t.label;
+      final label = offer == null
+          ? t.label
+          : '${chosen ? "✓ " : blocked ? "× " : ""}${offer.label}';
       if (label != null && label.isNotEmpty) {
         _label(
             canvas,
@@ -559,6 +572,8 @@ class VenueFurniturePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(VenueFurniturePainter old) =>
+      old.selectedTables != selectedTables ||
+      old.heldTables != heldTables ||
       old.map != map ||
       old.scale != scale ||
       old.origin != origin ||

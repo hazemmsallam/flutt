@@ -8,10 +8,12 @@ import '../models/booking.dart';
 import '../models/event_detail.dart';
 import '../models/event_summary.dart';
 import '../models/seat_map.dart';
+import '../models/table_offer.dart';
 import '../theme/app_theme.dart';
 import '../widgets/countdown.dart';
 import '../widgets/hall_gallery.dart';
 import '../widgets/ticket_plan.dart';
+import '../widgets/table_options.dart';
 import 'events_screen.dart';
 import 'seat_map_screen.dart';
 
@@ -34,6 +36,12 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   SeatMap? _latestMap;
   bool _expanded = false;
   final _quantities = <int, int>{};
+  final _tableIds = <int>{};
+  void _clearSelection() {
+    _quantities.clear();
+    _tableIds.clear();
+  }
+
   Booking? _hold;
   bool _checkingHold = true;
   bool _opening = false;
@@ -53,7 +61,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       if (!mounted) return;
       setState(() {
         _hold = active;
-        if (active?.eventId == widget.event.id) _quantities.clear();
+        if (active?.eventId == widget.event.id) _clearSelection();
       });
     } catch (_) {
       // Public pricing remains usable if booking history is temporarily offline.
@@ -122,12 +130,18 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
         return;
       }
       final previous = _quantities.length;
+      final previousTables = _tableIds.length;
       setState(() {
+        _tableIds.removeWhere((id) => fresh.offersById[id]?.selectable != true);
         _quantities.removeWhere(
             (id, _) => (fresh.sectionById(id)?.available ?? 0) <= 0);
         _latestMap = fresh;
       });
-      if (previous != _quantities.length) {
+      if (previousTables != _tableIds.length) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content:
+                Text('Table availability changed. Check your selection.')));
+      } else if (previous != _quantities.length) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content:
                 Text('Sold-out sections removed. Check your quantities.')));
@@ -165,6 +179,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     }
     setState(() => _opening = true);
     final quantities = Map<int, int>.of(_quantities);
+    final tableIds = _tableIds.toList();
     try {
       Booking? booking;
       if (active != null &&
@@ -187,12 +202,14 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       } else {
         booking = await DiagnosticsLog.step(
             'Reserve by section event=${widget.event.id}',
-            () =>
-                _api.createBooking(widget.event.id, const [], seatedSections: {
+            () => _api.createBooking(widget.event.id, const [],
+                tableIds: tableIds,
+                seatedSections: {
                   for (final s in map.sections)
                     if (!s.isGeneralAdmission && quantities.containsKey(s.id))
                       s.id: quantities[s.id]!
-                }, generalAdmission: {
+                },
+                generalAdmission: {
                   for (final s in map.sections)
                     if (s.isGeneralAdmission && quantities.containsKey(s.id))
                       s.id: quantities[s.id]!
@@ -201,7 +218,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
       if (!mounted) return;
       if (booking != null) {
         _hold = booking;
-        _quantities.clear();
+        _clearSelection();
       }
       final completed = await Navigator.push<bool>(
           context,
@@ -211,12 +228,13 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                   api: _api,
                   initialMap: map,
                   quantities: quantities,
+                  initialTableIds: tableIds,
                   resuming: active != null && active.id == booking?.id,
                   booking: booking)));
       if (!mounted) return;
       if (completed == true) {
         _hold = null;
-        _quantities.clear();
+        _clearSelection();
       } else {
         // The map may have created or edited the hold before checkout.
         await _loadHold();
@@ -249,13 +267,18 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
             active != null && active.eventId == event.id && active.hasActiveHold
                 ? active
                 : null;
-        final count = _quantities.values.fold<int>(0, (a, b) => a + b);
+        final selectedTables =
+            map?.offers.where((t) => _tableIds.contains(t.id)) ??
+                const <TableOffer>[];
+        final count = _quantities.values.fold<int>(0, (a, b) => a + b) +
+            selectedTables.guests;
         final currency = event.currency ?? 'JOD';
         final soldOut = event.status == 'SOLD_OUT';
         final limit = map?.maxTicketsPerBooking ?? 0;
         final ready = map != null &&
             count <= limit &&
             !soldOut &&
+            _tableIds.every((id) => map.offersById[id]?.selectable == true) &&
             _quantities.entries.every((e) =>
                 map.sectionById(e.key)?.price != null &&
                 (map.sectionById(e.key)?.available ?? 0) >= e.value);
@@ -353,6 +376,11 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                                       Theme.of(context).textTheme.titleMedium),
                               const SizedBox(height: 8),
                               Wrap(spacing: 6, runSpacing: 6, children: [
+                                for (final t in hold.tables)
+                                  Chip(
+                                      avatar: const Icon(
+                                          Icons.table_restaurant_outlined),
+                                      label: Text('${t.name} · ${t.party}')),
                                 for (final seat in hold.seats)
                                   Chip(
                                       label: Text(hold.labels
@@ -380,8 +408,23 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                                       label:
                                           const Text('Seating Plan Layout'))),
                               const SizedBox(height: 18),
-                              if (map.sections.isEmpty)
+                              if (map.sections.isEmpty && map.offers.isEmpty)
                                 const Text('No tickets available.'),
+                              if (map.offers.isNotEmpty)
+                                TableOptions(
+                                    tables: map.offers,
+                                    selected: _tableIds,
+                                    remaining:
+                                        limit > count ? limit - count : 0,
+                                    currency: currency,
+                                    soldOut: soldOut,
+                                    onToggle: _opening
+                                        ? null
+                                        : (id) => setState(() {
+                                              if (!_tableIds.remove(id)) {
+                                                _tableIds.add(id);
+                                              }
+                                            })),
                               for (final group in map.sectionsByName)
                                 PriceGroup(
                                   name: map.sectionLabel(group.first),
@@ -402,20 +445,22 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                               if (limit < 1)
                                 const Text("Booking configuration unavailable.")
                               else if (count >= limit)
-                                Text('Maximum $limit tickets per booking.',
+                                Text(
+                                    'Maximum $limit ${map.offers.isEmpty ? "tickets" : "guests"} per booking.',
                                     style: const TextStyle(
                                         color: AppColors.muted)),
                               if (count > 0 &&
-                                  map.sections.any((s) =>
-                                      _quantities.containsKey(s.id) &&
-                                      s.serviceFeePerTicket > 0))
+                                  (selectedTables.any((t) => t.fee > 0) ||
+                                      map.sections.any((s) =>
+                                          _quantities.containsKey(s.id) &&
+                                          s.serviceFeePerTicket > 0)))
                                 const Text('Total includes service fees.',
                                     style: TextStyle(
                                         color: AppColors.muted, fontSize: 12)),
                               if (count > 0 && !ready)
                                 TextButton(
                                     onPressed: () => setState(() {
-                                          _quantities.clear();
+                                          _clearSelection();
                                         }),
                                     child: const Text(
                                         'Availability changed. Reset quantities')),
@@ -459,7 +504,8 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                       ? null
                       : TicketTotal(
                           busy: _opening,
-                          total: totalDue(map, _quantities),
+                          total:
+                              totalDue(map, _quantities) + selectedTables.cost,
                           currency: currency,
                           onContinue: ready && !_checkingHold
                               ? () => _open(map)

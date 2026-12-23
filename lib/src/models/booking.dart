@@ -1,4 +1,5 @@
 import 'section_labels.dart';
+import 'table_offer.dart';
 
 /// A hold/booking (BookingResponse) and its seats.
 class Booking {
@@ -18,6 +19,7 @@ class Booking {
     required this.seats,
     required this.generalAdmission,
     this.tickets = const [],
+    this.tables = const [],
   });
 
   final int id;
@@ -35,11 +37,27 @@ class Booking {
   final List<BookingSeat> seats;
   final List<BookingGa> generalAdmission;
   final List<AdmissionTicket> tickets;
+  final List<TableOffer> tables;
+
+  // One group barcode may admit several guests.
+  bool get ticketsReady {
+    if (!isConfirmed || quantity < 1) return false;
+    var expected = quantity;
+    for (final table in tables.where((t) => t.perTable)) {
+      if (!tickets.any((ticket) =>
+          ticket.tableId == table.id && ticket.guestCount == table.guests)) {
+        return false;
+      }
+      expected -= table.guests - 1;
+    }
+    return tickets.length == expected;
+  }
 
   late final labels = SectionLabels({
     for (final t in tickets) t.sectionId: t.sectionName,
     for (final s in seats) s.sectionId: s.sectionName,
     for (final g in generalAdmission) g.sectionId: g.sectionName,
+    for (final table in tables) table.sectionId: table.sectionName,
   });
 
   bool get isPending => status == 'PENDING_PAYMENT' || status == 'PENDING';
@@ -67,6 +85,7 @@ class Booking {
         serviceFee: _d(j['serviceFee'], 0),
         expiresAt: _date(j['expiresAt']),
         paymentRef: j['paymentRef'] as String?,
+        tables: TableOffer.read(j),
         seats: ((j['seats'] as List?) ?? const [])
             .map((e) => BookingSeat.fromJson(e as Map<String, dynamic>))
             .toList(),
@@ -86,6 +105,9 @@ class AdmissionTicket {
       this.barcode,
       required this.sectionName,
       this.sectionId,
+      this.tableId,
+      this.tableLabel,
+      this.guestCount = 1,
       this.seatLabel});
 
   final String number;
@@ -100,6 +122,20 @@ class AdmissionTicket {
   final int? sectionId;
   final String sectionName;
   final String? seatLabel;
+  final int? tableId;
+  final String? tableLabel;
+  final int guestCount;
+
+  String? get tableDescription => tableId == null
+      ? null
+      : [
+          if (sectionName.isNotEmpty) sectionName,
+          'Table ${tableLabel ?? ''}'.trim(),
+          if (seatLabel != null)
+            'Seat $seatLabel'
+          else
+            '$guestCount guest${guestCount == 1 ? '' : 's'}',
+        ].join(' · ');
 
   factory AdmissionTicket.fromJson(Map<String, dynamic> json) =>
       AdmissionTicket(
@@ -108,6 +144,9 @@ class AdmissionTicket {
         sectionId: json['sectionId'] as int?,
         sectionName: json['sectionName'] as String? ?? '',
         seatLabel: json['seatLabel'] as String?,
+        tableId: json['tableId'] as int?,
+        tableLabel: json['tableLabel'] as String?,
+        guestCount: json['guestCount'] as int? ?? 1,
       );
 }
 

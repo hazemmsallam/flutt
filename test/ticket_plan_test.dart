@@ -78,6 +78,7 @@ class FakeApi extends ApiClient {
   @override
   Future<Booking> createBooking(int eventId, List<int> seatIds,
       {Map<int, int> seatedSections = const {},
+      List<int> tableIds = const [],
       Map<int, int> generalAdmission = const {}}) async {
     creates++;
     seated = Map.of(seatedSections);
@@ -92,7 +93,8 @@ class FakeApi extends ApiClient {
 
   @override
   Future<Booking> changeItems(
-      int id, List<int> seatIds, Map<int, int> generalAdmission) async {
+      int id, List<int> seatIds, Map<int, int> generalAdmission,
+      {List<int>? tableIds}) async {
     expect(id, 42);
     updates++;
     ids = List.of(seatIds);

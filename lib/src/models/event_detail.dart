@@ -1,3 +1,5 @@
+import 'table_offer.dart';
+
 sealed class HallVideo {
   const HallVideo();
 
@@ -37,12 +39,14 @@ class EventDetail {
     required this.pricing,
     this.hallImageUrls = const [],
     this.hallVideo,
+    this.tables = const [],
   });
 
   final String description;
   final List<EventPrice> pricing;
   final List<String> hallImageUrls;
   final HallVideo? hallVideo;
+  final List<TableOffer> tables;
 
   // Only accept the hall's public upload paths. Older responses omit them.
   static final _upload =
@@ -59,6 +63,7 @@ class EventDetail {
         description: (json['description'] ?? '') as String,
         hallImageUrls: _hallImages(json['hall']),
         hallVideo: HallVideo.fromHall(json['hall']),
+        tables: TableOffer.read(json),
         pricing: (json['pricing'] as List? ?? const [])
             .map((e) => EventPrice.fromJson(e as Map<String, dynamic>))
             .toList(),

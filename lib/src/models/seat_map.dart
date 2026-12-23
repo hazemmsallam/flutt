@@ -1,6 +1,7 @@
 import 'dart:ui' show Offset;
 
 import 'section_labels.dart';
+import 'table_offer.dart';
 
 /// Live seat map for an event — the payload from GET /api/events/{id}/seats.
 ///
@@ -26,6 +27,7 @@ class SeatMap {
     required this.bookedCount,
     required this.seats,
     required this.tables,
+    this.offers = const [],
     required this.sections,
     this.stagePoints = const [],
   });
@@ -45,8 +47,16 @@ class SeatMap {
   final int bookedCount;
   final List<Seat> seats;
 
-  /// Non-bookable layout objects (tables) — display only, never selectable.
+  /// Shapes and saleable units have independent lifecycles.
   final List<VenueTable> tables;
+  final List<TableOffer> offers;
+  late final offersById = {for (final t in offers) t.id: t};
+  late final tableBySeat = {
+    for (final t in offers)
+      for (final id in t.seatIds) id: t,
+  };
+  bool get hasIndividualSeats =>
+      seats.any((s) => !tableBySeat.containsKey(s.id));
 
   /// First-class sections with dynamic name/price/mode/geometry and live availability.
   final List<VenueSection> sections;
@@ -57,7 +67,13 @@ class SeatMap {
 
   List<List<VenueSection>> _groupSections() {
     final groups = <Object, List<VenueSection>>{};
+    final tableSections = offers.map((t) => t.sectionId).toSet();
     for (final section in sections) {
+      if (!section.isGeneralAdmission &&
+          section.capacity == 0 &&
+          tableSections.contains(section.id)) {
+        continue;
+      }
       final name = SectionLabels.key(section.name);
       groups
           .putIfAbsent(name.isEmpty ? section.id : name, () => [])
@@ -140,6 +156,7 @@ class SeatMap {
         seats: ((j['seats'] as List?) ?? const [])
             .map((e) => Seat.fromJson(e as Map<String, dynamic>))
             .toList(),
+        offers: TableOffer.read(j),
         tables: ((j['layoutObjects'] as List?) ?? const [])
             .map((e) => VenueTable.fromJson(e as Map<String, dynamic>))
             .toList(),
@@ -239,7 +256,7 @@ TableShape tableShapeOf(String? s) {
   }
 }
 
-/// A non-bookable table in the venue layout. Shares the seat coordinate space
+/// A layout object in the venue. Shares the seat coordinate space
 /// (top-left [x],[y] with footprint [w] x [d]) and adds the extra 3D dimensions
 /// the admin editor stores: [z] elevation off the floor and physical [height].
 class VenueTable {
