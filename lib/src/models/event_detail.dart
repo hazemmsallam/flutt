@@ -37,12 +37,14 @@ class EventDetail {
   EventDetail({
     required this.description,
     required this.pricing,
+    this.endAt,
     this.hallImageUrls = const [],
     this.hallVideo,
     this.tables = const [],
   });
 
   final String description;
+  final DateTime? endAt;
   final List<EventPrice> pricing;
   final List<String> hallImageUrls;
   final HallVideo? hallVideo;
@@ -61,6 +63,7 @@ class EventDetail {
 
   factory EventDetail.fromJson(Map<String, dynamic> json) => EventDetail(
         description: (json['description'] ?? '') as String,
+        endAt: DateTime.tryParse(json['endAt']?.toString() ?? '')?.toLocal(),
         hallImageUrls: _hallImages(json['hall']),
         hallVideo: HallVideo.fromHall(json['hall']),
         tables: TableOffer.read(json),

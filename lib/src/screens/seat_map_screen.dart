@@ -12,6 +12,7 @@ import '../models/booking.dart';
 import '../models/table_offer.dart';
 import '../widgets/table_options.dart';
 import '../widgets/countdown.dart';
+import '../widgets/event_end_timer.dart';
 import '../widgets/dynamic_venue.dart';
 import '../widgets/ticket_plan.dart';
 import '../widgets/venue_3d_view.dart';
@@ -27,10 +28,12 @@ class SeatMapScreen extends StatefulWidget {
     required this.api,
     required this.quantities,
     this.initialTableIds = const [],
+    this.eventEndAt,
     this.booking,
     this.resuming = false,
   });
   final EventSummary event;
+  final DateTime? eventEndAt;
   final SeatMap initialMap;
   final ApiClient api;
   final Map<int, int> quantities;
@@ -41,7 +44,7 @@ class SeatMapScreen extends StatefulWidget {
   State<SeatMapScreen> createState() => _SeatMapScreenState();
 }
 
-class _SeatMapScreenState extends State<SeatMapScreen> {
+class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
   late SeatMap _map = widget.initialMap;
   late Booking? _booking = widget.booking;
   late Set<int> _held = _ids(_booking);
@@ -112,8 +115,10 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
 
   Set<int> _ids(Booking? booking) =>
       booking?.seats.map((s) => s.seatId).whereType<int>().toSet() ?? <int>{};
+  DateTime? get _endAt =>
+      _booking?.eventEndAt ?? widget.eventEndAt ?? widget.event.endAt;
   bool get _expired =>
-      _ended || (_booking?.expiresAt?.isAfter(DateTime.now()) == false);
+      _ended || eventHasEnded(_endAt) || _booking?.hasActiveHold == false;
   // The pricing screen's snapshot predates the hold. Only a later map
   // excludes our tickets from the server's available count.
   late bool _afterHold = widget.resuming;
@@ -168,6 +173,13 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
       };
 
   bool get _hasGa => _map.sections.any((s) => s.isGeneralAdmission);
+
+  bool _canSelectSeat(Seat seat, VenueSection? section) =>
+      _held.contains(seat.id) ||
+      (seat.selectable &&
+          section != null &&
+          !section.isGeneralAdmission &&
+          section.price != null);
 
   Map<int, int> get _counts {
     final counts = Map.of(_ga);
@@ -262,8 +274,9 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
       final before = _count;
       final available = {
         for (final s in next.seats)
-          if (!next.tableBySeat.containsKey(s.id) &&
-              (s.selectable || _held.contains(s.id)))
+          if (_selected.contains(s.id) &&
+              !next.tableBySeat.containsKey(s.id) &&
+              _canSelectSeat(s, next.sectionById(s.sectionId)))
             s.id,
       };
       setState(() {
@@ -328,7 +341,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
       } else {
         DiagnosticsLog.event('Booking unchanged, reusing hold');
       }
-      if (!booking.isPending || _expired) {
+      if (_expired) {
         DiagnosticsLog.event('Booking stopped, hold no longer active');
         _ended = true;
         return;
@@ -340,7 +353,8 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
       final paid = await Navigator.push<Booking>(
         context,
         MaterialPageRoute(
-          builder: (_) => PaymentMethodsScreen(booking: pending),
+          builder: (_) =>
+              PaymentMethodsScreen(booking: pending, eventEndAt: _endAt),
         ),
       );
       if (!mounted) return;
@@ -589,9 +603,8 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
                         final seat = matches[index];
                         final section = _map.sectionById(seat.sectionId);
                         final chosen = _selected.contains(seat.id);
-                        final available = chosen ||
-                            ((seat.selectable || _held.contains(seat.id)) &&
-                                section?.price != null);
+                        final available =
+                            chosen || _canSelectSeat(seat, section);
                         return ListTile(
                           enabled: available,
                           leading: Icon(
@@ -653,17 +666,11 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
       _logSeatChange(s, added: false);
       return;
     }
-    if (!s.selectable && !_held.contains(s.id)) {
+    if (!_canSelectSeat(s, _map.sectionById(s.sectionId))) {
       DiagnosticsLog.event('Seat rejected, unavailable');
-      _snack('Seat ${_map.labels.seat(s.sectionId, s.label)} is unavailable.');
-      return;
-    }
-    final section = _map.sectionById(s.sectionId);
-    if (section == null ||
-        section.isGeneralAdmission ||
-        section.price == null) {
-      DiagnosticsLog.event('Seat rejected, section unavailable');
-      _snack('This section is unavailable.');
+      _snack(s.selectable
+          ? 'This section is unavailable.'
+          : 'Seat ${_map.labels.seat(s.sectionId, s.label)} is unavailable.');
       return;
     }
     if (_count >= _limit) {
@@ -923,6 +930,10 @@ class _SeatMapScreenState extends State<SeatMapScreen> {
 
   @override
   Widget build(BuildContext context) {
+    watchEventEnd(_endAt);
+    if (eventHasEnded(_endAt)) {
+      return EndedEventScreen(eventName: widget.event.name);
+    }
     final preview = _booking == null;
     final counts = _counts;
     final hasSeats = _map.hasIndividualSeats;

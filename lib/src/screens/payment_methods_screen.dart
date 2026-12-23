@@ -3,31 +3,36 @@ import 'package:flutter/material.dart';
 import '../api/api_client.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../models/booking.dart';
+import '../models/event_summary.dart' show eventHasEnded;
 import '../widgets/countdown.dart';
+import '../widgets/event_end_timer.dart';
 
 class PaymentMethodsScreen extends StatefulWidget {
-  const PaymentMethodsScreen({super.key, required this.booking});
+  const PaymentMethodsScreen(
+      {super.key, required this.booking, this.eventEndAt});
 
   final Booking booking;
+  final DateTime? eventEndAt;
 
   @override
   State<PaymentMethodsScreen> createState() => _PaymentMethodsScreenState();
 }
 
-class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
+class _PaymentMethodsScreenState extends State<PaymentMethodsScreen>
+    with EventEndTimer {
   final _api = ApiClient();
   bool _busy = false;
   bool _expired = false;
 
   bool _paymentAccepted = false;
 
+  DateTime? get _endAt => widget.booking.eventEndAt ?? widget.eventEndAt;
+  bool get _activeHold =>
+      !_expired && !eventHasEnded(_endAt) && widget.booking.hasActiveHold;
+
   Future<void> _pay() async {
-    if (_busy) return;
+    if (_busy || (!_paymentAccepted && !_activeHold)) return;
     final booking = widget.booking;
-    if (!_paymentAccepted &&
-        (_expired || (booking.expiresAt?.isBefore(DateTime.now()) ?? false))) {
-      return;
-    }
     setState(() => _busy = true);
     try {
       if (!_paymentAccepted) {
@@ -72,11 +77,13 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final expiresAt = widget.booking.expiresAt;
-    final canPay = !_busy &&
-        !_paymentAccepted &&
-        !_expired &&
-        (expiresAt == null || expiresAt.isAfter(DateTime.now()));
+    watchEventEnd(_endAt);
+    final booking = widget.booking;
+    final expiresAt = booking.expiresAt;
+    final canPay = !_busy && !_paymentAccepted && _activeHold;
+    if (eventHasEnded(_endAt) && !_paymentAccepted && !_busy) {
+      return EndedEventScreen(eventName: booking.eventName);
+    }
 
     return PopScope(
       canPop: !_busy,
@@ -101,29 +108,27 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
                         TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
               ),
               const SizedBox(height: 28),
-              if (widget.booking.tables.isNotEmpty) ...[
-                for (final table in widget.booking.tables)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(
-                        '${table.name} · ${table.party} · ${table.passes}'),
-                  ),
-                if (widget.booking.seats.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(
-                        'Seats · ${widget.booking.seats.map((s) => widget.booking.labels.seat(s.sectionId, s.label)).join(", ")}'),
-                  ),
-                for (final line in widget.booking.generalAdmission)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text('${line.sectionName} × ${line.quantity}'),
-                  ),
-                Text(
-                    'Total • ${widget.booking.totalAmount.toStringAsFixed(2)} ${widget.booking.currency}',
-                    style: const TextStyle(fontWeight: FontWeight.bold)),
-                const SizedBox(height: 18),
-              ],
+              for (final table in booking.tables)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child:
+                      Text('${table.name} · ${table.party} · ${table.passes}'),
+                ),
+              if (booking.seats.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                      'Seats · ${booking.seats.map((s) => booking.labels.seat(s.sectionId, s.label)).join(", ")}'),
+                ),
+              for (final line in booking.generalAdmission)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text('${line.sectionName} × ${line.quantity}'),
+                ),
+              Text(
+                  'Total • ${booking.totalAmount.toStringAsFixed(2)} ${booking.currency}',
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 18),
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 4),
                 child: Text('Select Payment Method',
@@ -177,7 +182,9 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen> {
               ],
               if (!canPay && !_busy && !_paymentAccepted) ...[
                 const SizedBox(height: 16),
-                const Text('Your hold expired. Select tickets again.'),
+                Text(booking.isPending && expiresAt != null
+                    ? 'Your hold expired. Select tickets again.'
+                    : 'This booking is unavailable for payment.'),
               ],
               if (expiresAt != null && !_expired)
                 Offstage(

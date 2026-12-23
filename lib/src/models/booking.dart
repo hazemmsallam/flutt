@@ -1,3 +1,4 @@
+import 'event_summary.dart' show eventHasEnded;
 import 'section_labels.dart';
 import 'table_offer.dart';
 
@@ -8,6 +9,7 @@ class Booking {
     this.eventId,
     required this.eventName,
     this.eventStartAt,
+    this.eventEndAt,
     this.eventImageUrl,
     this.hallName,
     required this.status,
@@ -26,6 +28,7 @@ class Booking {
   final int? eventId;
   final String eventName;
   final DateTime? eventStartAt;
+  final DateTime? eventEndAt;
   final String? eventImageUrl;
   final String? hallName;
   final String status; // PENDING | CONFIRMED | CANCELLED | EXPIRED
@@ -62,7 +65,9 @@ class Booking {
 
   bool get isPending => status == 'PENDING_PAYMENT' || status == 'PENDING';
   bool get hasActiveHold =>
-      isPending && (expiresAt?.isAfter(DateTime.now()) ?? false);
+      isPending &&
+      (expiresAt?.isAfter(DateTime.now()) ?? false) &&
+      !eventHasEnded(eventEndAt);
   bool get isConfirmed => status == 'CONFIRMED';
   bool isUpcoming(DateTime now) =>
       isConfirmed && (eventStartAt?.isAfter(now) ?? false);
@@ -77,6 +82,7 @@ class Booking {
         eventId: j['eventId'] as int?,
         eventName: (j['eventName'] ?? '') as String,
         eventStartAt: _date(j['eventStartAt']),
+        eventEndAt: _date(j['eventEndAt']),
         eventImageUrl: j['eventImageUrl'] as String?,
         hallName: j['hallName'] as String?,
         status: (j['status'] ?? '') as String,

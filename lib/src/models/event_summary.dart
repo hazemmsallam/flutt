@@ -5,6 +5,7 @@ class EventSummary {
     required this.name,
     required this.category,
     required this.startAt,
+    this.endAt,
     required this.status,
     required this.hallName,
     required this.seated,
@@ -21,6 +22,7 @@ class EventSummary {
   final String name;
   final String? category;
   final DateTime? startAt;
+  final DateTime? endAt;
   final String status;
   final String hallName;
   final bool seated;
@@ -37,6 +39,7 @@ class EventSummary {
         name: (j['name'] ?? '') as String,
         category: j['category'] as String?,
         startAt: _date(j['startAt']),
+        endAt: _date(j['endAt']),
         status: (j['status'] ?? '') as String,
         hallName: (j['hallName'] ?? '') as String,
         seated: (j['seated'] ?? false) as bool,
@@ -53,3 +56,6 @@ class EventSummary {
 
 DateTime? _date(dynamic v) =>
     v == null ? null : DateTime.tryParse(v.toString())?.toLocal();
+
+bool eventHasEnded(DateTime? endAt, [DateTime? now]) =>
+    endAt != null && !endAt.isAfter(now ?? DateTime.now());

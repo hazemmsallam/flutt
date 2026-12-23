@@ -4,8 +4,10 @@ import 'package:intl/intl.dart';
 import '../api/api_client.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../models/booking.dart';
+import '../models/event_summary.dart' show eventHasEnded;
 import '../widgets/admission_ticket_card.dart';
 import '../widgets/countdown.dart';
+import '../widgets/event_end_timer.dart';
 import '../widgets/event_countdown_banner.dart';
 import '../theme/app_theme.dart';
 import 'events_screen.dart';
@@ -21,7 +23,7 @@ class BookingScreen extends StatefulWidget {
   State<BookingScreen> createState() => _BookingScreenState();
 }
 
-class _BookingScreenState extends State<BookingScreen> {
+class _BookingScreenState extends State<BookingScreen> with EventEndTimer {
   final _api = ApiClient();
   Booking? _booking;
   bool _busy = false;
@@ -53,6 +55,7 @@ class _BookingScreenState extends State<BookingScreen> {
   }
 
   Future<void> _choosePayment(Booking booking) async {
+    if (!booking.hasActiveHold) return;
     final paid = await Navigator.push<Booking>(
       context,
       MaterialPageRoute(builder: (_) => PaymentMethodsScreen(booking: booking)),
@@ -85,7 +88,9 @@ class _BookingScreenState extends State<BookingScreen> {
   @override
   Widget build(BuildContext context) {
     final b = _booking;
+    watchEventEnd(b?.isPending == true ? b?.eventEndAt : null);
     if (b?.isConfirmed == true) return _PurchasedBookingDetails(booking: b!);
+    final ended = eventHasEnded(b?.eventEndAt);
     return Scaffold(
       appBar: AppBar(title: const Text('Your tickets')),
       body: b == null
@@ -104,7 +109,7 @@ class _BookingScreenState extends State<BookingScreen> {
                 const SizedBox(height: 6),
                 _StatusChip(
                     status: b.status,
-                    expiresAt: b.expiresAt,
+                    expiresAt: ended ? null : b.expiresAt,
                     onExpired: _refresh),
                 const SizedBox(height: 16),
                 Card(
@@ -164,9 +169,13 @@ class _BookingScreenState extends State<BookingScreen> {
                       style: const TextStyle(color: AppColors.muted)),
                 ],
                 const SizedBox(height: 20),
-                if (b.isPending) ...[
+                if (b.isPending && ended)
+                  const Text(eventEndedMessage)
+                else if (b.isPending) ...[
                   FilledButton.icon(
-                    onPressed: _busy ? null : () => _choosePayment(b),
+                    onPressed: _busy || !b.hasActiveHold
+                        ? null
+                        : () => _choosePayment(b),
                     icon: const Icon(Icons.payment),
                     label: const Text('Proceed to Payment'),
                   ),

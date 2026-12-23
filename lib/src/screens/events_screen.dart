@@ -8,6 +8,7 @@ import '../models/booking.dart';
 import '../models/event_summary.dart';
 import '../theme/app_theme.dart';
 import '../widgets/countdown.dart';
+import '../widgets/event_end_timer.dart';
 import 'bookings_screen.dart';
 import 'event_detail_screen.dart';
 
@@ -18,7 +19,7 @@ class EventsScreen extends StatefulWidget {
   State<EventsScreen> createState() => _EventsScreenState();
 }
 
-class _EventsScreenState extends State<EventsScreen> {
+class _EventsScreenState extends State<EventsScreen> with EventEndTimer {
   late final _api = widget.api ?? ApiClient();
   late Future<List<EventSummary>> _future;
   String _query = '';
@@ -73,8 +74,23 @@ class _EventsScreenState extends State<EventsScreen> {
           builder: (context, snapshot) {
             final events = snapshot.data ?? <EventSummary>[];
             final hold = _hold;
-            final heldEvent =
-                events.where((e) => e.id == hold?.eventId).firstOrNull;
+            final now = DateTime.now();
+            DateTime? nextEnd;
+            for (final end in [
+              hold?.eventEndAt,
+              for (final event in events) event.endAt
+            ]) {
+              if (end != null &&
+                  end.isAfter(now) &&
+                  (nextEnd == null || end.isBefore(nextEnd))) {
+                nextEnd = end;
+              }
+            }
+            watchEventEnd(nextEnd);
+            final heldEvent = events
+                .where((e) =>
+                    e.id == hold?.eventId && !eventHasEnded(e.endAt, now))
+                .firstOrNull;
             final categories = [
               'All',
               ...{
@@ -230,7 +246,12 @@ class _EventCard extends StatelessWidget {
                       top: 14,
                       left: 14,
                       child: _Badge(event.category ?? 'Event')),
-                  if (event.status == 'SOLD_OUT')
+                  if (eventHasEnded(event.endAt))
+                    const Positioned(
+                        top: 14,
+                        right: 14,
+                        child: _Badge('Ended', color: Color(0xFF555963)))
+                  else if (event.status == 'SOLD_OUT')
                     const Positioned(
                         top: 14,
                         right: 14,
@@ -277,7 +298,8 @@ class _EventCard extends StatelessWidget {
                               color: AppColors.orange,
                               borderRadius: BorderRadius.circular(30)),
                           child: Text(
-                              event.startingPrice == null
+                              event.startingPrice == null ||
+                                      eventHasEnded(event.endAt)
                                   ? 'View details  ›'
                                   : 'From ${event.startingPrice!.toStringAsFixed(2)} ${event.currency ?? 'JOD'}',
                               style: const TextStyle(

@@ -11,6 +11,7 @@ import '../models/seat_map.dart';
 import '../models/table_offer.dart';
 import '../theme/app_theme.dart';
 import '../widgets/countdown.dart';
+import '../widgets/event_end_timer.dart';
 import '../widgets/hall_gallery.dart';
 import '../widgets/ticket_plan.dart';
 import '../widgets/table_options.dart';
@@ -25,11 +26,23 @@ class EventDetailScreen extends StatefulWidget {
   State<EventDetailScreen> createState() => _EventDetailScreenState();
 }
 
-class _EventDetailScreenState extends State<EventDetailScreen> {
+class _EventDetailScreenState extends State<EventDetailScreen>
+    with EventEndTimer {
   late final _api = widget.api ?? ApiClient();
-  late final Future<EventDetail> _detail = DiagnosticsLog.step(
-      'Event details event=${widget.event.id}',
-      () => _api.eventDetail(widget.event.id));
+  late DateTime? _endAt = widget.event.endAt;
+  bool get _eventEnded => eventHasEnded(_endAt);
+  late final Future<EventDetail> _detail = _loadDetail();
+
+  Future<EventDetail> _loadDetail() async {
+    final detail = await DiagnosticsLog.step(
+        'Event details event=${widget.event.id}',
+        () => _api.eventDetail(widget.event.id));
+    if (mounted && detail.endAt != null && detail.endAt != _endAt) {
+      setState(() => _endAt = detail.endAt);
+    }
+    return detail;
+  }
+
   late Future<SeatMap> _initialMap = DiagnosticsLog.step(
       'Pricing event=${widget.event.id}', () => _api.seatMap(widget.event.id));
   // A completed poll must not send the pricing UI back through a waiting frame.
@@ -120,7 +133,10 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   }
 
   Future<void> _refresh() async {
-    if (_opening || _refreshing || ModalRoute.of(context)?.isCurrent != true) {
+    if (_eventEnded ||
+        _opening ||
+        _refreshing ||
+        ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
     _refreshing = true;
@@ -154,7 +170,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   }
 
   void _adjust(VenueSection section, int value) {
-    if (_opening) return;
+    if (_opening || _eventEnded) return;
     DiagnosticsLog.event(
         'Quantity event=${widget.event.id} section=${section.id} tickets=$value');
     setState(() {
@@ -167,7 +183,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
   }
 
   Future<void> _open(SeatMap map, {bool preview = false}) async {
-    if (_opening || _checkingHold) return;
+    if (_opening || _checkingHold || _eventEnded) return;
     final active = _hold;
     if (active != null &&
         active.hasActiveHold &&
@@ -181,6 +197,15 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
     final quantities = Map<int, int>.of(_quantities);
     final tableIds = _tableIds.toList();
     try {
+      if (_endAt == null) {
+        // Older list responses may only expose the cutoff in event details.
+        try {
+          await _detail;
+        } catch (_) {
+          // Keep pricing usable when only the optional details failed.
+        }
+        if (!mounted || _eventEnded) return;
+      }
       Booking? booking;
       if (active != null &&
           active.hasActiveHold &&
@@ -215,7 +240,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                       s.id: quantities[s.id]!
                 }));
       }
-      if (!mounted) return;
+      if (!mounted || _eventEnded) return;
       if (booking != null) {
         _hold = booking;
         _clearSelection();
@@ -225,6 +250,7 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
           MaterialPageRoute(
               builder: (_) => SeatMapScreen(
                   event: widget.event,
+                  eventEndAt: _endAt,
                   api: _api,
                   initialMap: map,
                   quantities: quantities,
@@ -258,11 +284,13 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
 
   @override
   Widget build(BuildContext context) => FutureBuilder<SeatMap>(
-      future: _initialMap,
+      future: _eventEnded ? null : _initialMap,
       builder: (context, snap) {
         final event = widget.event;
-        final map = _latestMap ?? snap.data;
-        final active = _hold;
+        watchEventEnd(_endAt);
+        final ended = _eventEnded;
+        final map = ended ? null : _latestMap ?? snap.data;
+        final active = ended ? null : _hold;
         final hold =
             active != null && active.eventId == event.id && active.hasActiveHold
                 ? active
@@ -358,7 +386,10 @@ class _EventDetailScreenState extends State<EventDetailScreen> {
                                       ]);
                                 }),
                             const SizedBox(height: 14),
-                            if (map == null) ...[
+                            if (ended)
+                              const Text(eventEndedMessage,
+                                  style: TextStyle(fontWeight: FontWeight.w600))
+                            else if (map == null) ...[
                               if (snap.hasError)
                                 Center(
                                     child: TextButton(
