@@ -12,6 +12,7 @@ import 'table_offer.dart';
 /// space. The client only scales and replays these.
 class SeatMap {
   SeatMap({
+    this.complete = true,
     required this.eventId,
     required this.hallName,
     required this.layoutWidth,
@@ -32,6 +33,9 @@ class SeatMap {
     this.stagePoints = const [],
   });
 
+  /// False when the server left the chairs and drawn shapes out: prices and
+  /// availability only. See ApiClient.seatMap.
+  final bool complete;
   final int eventId;
   final String hallName;
   final double layoutWidth;
@@ -55,8 +59,10 @@ class SeatMap {
     for (final t in offers)
       for (final id in t.seatIds) id: t,
   };
-  bool get hasIndividualSeats =>
-      seats.any((s) => !tableBySeat.containsKey(s.id));
+  bool get hasIndividualSeats => complete
+      ? seats.any((s) => !tableBySeat.containsKey(s.id))
+      // A section's capacity never counts chairs that are sold with their table.
+      : sections.any((s) => !s.isGeneralAdmission && s.capacity > 0);
 
   /// First-class sections with dynamic name/price/mode/geometry and live availability.
   final List<VenueSection> sections;
@@ -139,6 +145,8 @@ class SeatMap {
   }
 
   factory SeatMap.fromJson(Map<String, dynamic> j) => SeatMap(
+        // A hall without chairs sends an empty list, never null.
+        complete: j['seats'] != null || !j.containsKey('seats'),
         eventId: j['eventId'] as int,
         seatMap3d: j['seatMap3d'] == true,
         viewerUrl: j['viewerUrl'] is String ? j['viewerUrl'] as String : null,

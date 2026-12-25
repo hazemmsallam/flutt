@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
 
 import '../config.dart';
@@ -57,11 +58,32 @@ class ApiClient {
         .toList();
   }
 
-  Future<SeatMap> seatMap(int eventId) async {
-    final res =
-        await _http.get(_uri('/api/events/$eventId/seats'), headers: _headers);
-    return SeatMap.fromJson(_ok(res) as Map<String, dynamic>);
+  // The last answer to each seat map request, for the polls: the server replies
+  // 304 without a body while nothing changed.
+  final _maps = <String, (String, SeatMap)>{};
+
+  /// With [seats] false the server leaves the chairs and drawn shapes out. That is
+  /// all the prices need, and a stadium's full answer is a hundred times larger.
+  /// An older server sends everything anyway, so check [SeatMap.complete].
+  Future<SeatMap> seatMap(int eventId, {bool seats = true}) async {
+    final path = '/api/events/$eventId/seats${seats ? '' : '?seats=false'}';
+    final last = _maps[path];
+    final res = await _http.get(_uri(path), headers: {
+      ..._headers,
+      if (last != null) 'If-None-Match': last.$1,
+    });
+    if (last != null && res.statusCode == 304) return last.$2;
+    // Reading megabytes on the UI thread would freeze the screen at every poll.
+    final map = res.bodyBytes.length > 256 * 1024
+        ? await compute(_readSeatMap, (res.statusCode, res.bodyBytes))
+        : _readSeatMap((res.statusCode, res.bodyBytes));
+    final tag = res.headers['etag'];
+    if (tag != null) _maps[path] = (tag, map);
+    return map;
   }
+
+  static SeatMap _readSeatMap((int, List<int>) answer) =>
+      SeatMap.fromJson(_read(answer.$1, answer.$2) as Map<String, dynamic>);
 
   Future<EventDetail> eventDetail(int eventId) async {
     final res =
@@ -149,24 +171,26 @@ class ApiClient {
 
   // ---- helpers ------------------------------------------------------------
 
-  dynamic _ok(http.Response res) {
+  static dynamic _ok(http.Response res) => _read(res.statusCode, res.bodyBytes);
+
+  static dynamic _read(int status, List<int> bytes) {
     dynamic body;
     try {
-      if (res.bodyBytes.isNotEmpty) {
-        body = jsonDecode(utf8.decode(res.bodyBytes));
+      if (bytes.isNotEmpty) {
+        body = jsonDecode(utf8.decode(bytes));
       }
     } on FormatException {
-      throw ApiException(res.statusCode,
-          'Unexpected server response (${res.statusCode}). Please try again later.');
+      throw ApiException(status,
+          'Unexpected server response ($status). Please try again later.');
     }
-    if (res.statusCode >= 200 && res.statusCode < 300) {
+    if (status >= 200 && status < 300) {
       return body;
     }
-    String message = 'Request failed (${res.statusCode})';
+    String message = 'Request failed ($status)';
     if (body is Map && body['message'] is String) {
       message = body['message'] as String;
     }
-    throw ApiException(res.statusCode, message);
+    throw ApiException(status, message);
   }
 
   void close() => _http.close();

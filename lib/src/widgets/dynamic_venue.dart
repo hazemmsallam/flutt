@@ -51,9 +51,8 @@ class VenueSession {
           : freeTables.contains(table.id);
     }
 
-    return jsonEncode({
+    final state = jsonEncode({
       'type': changed ? 'layout' : 'state',
-      if (changed) ...{'version': 1, 'layout': jsonDecode(geometry)},
       if (admissions.isNotEmpty) 'admissions': admissions,
       if (map.offers.isNotEmpty) ...{
         'selectedTableIds': selectedTables.toList(),
@@ -69,6 +68,10 @@ class VenueSession {
           if (seatAvailable(seat)) seat.id
       ]
     });
+    // The drawing is JSON already. A stadium is too large to read and write it again.
+    return changed
+        ? '{"version":1,"layout":$geometry,${state.substring(1)}'
+        : state;
   }
 
   Seat? requestedSeat(Map<String, dynamic> message) {
@@ -164,7 +167,9 @@ class DynamicVenueState extends State<DynamicVenue> {
 
   void _armTimeout() {
     if (_supported && !_failed) {
-      if (kDebugMode) _startup = Stopwatch()..start();
+      if (kDebugMode) _startup ??= Stopwatch()..start();
+      // The limit is for drawing, so it starts once there is something to draw.
+      if (!widget.map.complete) return;
       _timeout = Timer(
           const Duration(seconds: 22), () => _fail('startup timeout 22s'));
     } else if (!_supported) {
@@ -181,6 +186,7 @@ class DynamicVenueState extends State<DynamicVenue> {
     _channel = null;
     _assets?.close();
     _assets = null;
+    _startup = null;
     _session = VenueSession();
     _sentAdmissions = null;
     _ready = _rendered = false;
@@ -223,7 +229,10 @@ class DynamicVenueState extends State<DynamicVenue> {
       _detach();
       _failed = false;
       _armTimeout();
-    } else if (_ready &&
+      return;
+    }
+    if (!oldWidget.map.complete && widget.map.complete) _armTimeout();
+    if (_ready &&
         (oldWidget.map != widget.map ||
             !mapEquals(_sentAdmissions, _admissions) ||
             !setEquals(oldWidget.selectedTables, widget.selectedTables) ||
@@ -338,6 +347,8 @@ class DynamicVenueState extends State<DynamicVenue> {
   }
 
   void _sync() {
+    // The viewer may be ready before the seats are here. They follow in didUpdateWidget.
+    if (!widget.map.complete) return;
     final admissions = _admissions;
     _sentAdmissions = admissions == null ? null : Map.of(admissions);
     unawaited(_invoke(

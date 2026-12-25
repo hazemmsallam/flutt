@@ -43,8 +43,10 @@ class _EventDetailScreenState extends State<EventDetailScreen>
     return detail;
   }
 
-  late Future<SeatMap> _initialMap = DiagnosticsLog.step(
-      'Pricing event=${widget.event.id}', () => _api.seatMap(widget.event.id));
+  // This page shows prices only. The chairs are fetched when the map opens.
+  Future<SeatMap> _prices() => _api.seatMap(widget.event.id, seats: false);
+  late Future<SeatMap> _initialMap =
+      DiagnosticsLog.step('Pricing event=${widget.event.id}', _prices);
   // A completed poll must not send the pricing UI back through a waiting frame.
   SeatMap? _latestMap;
   bool _expanded = false;
@@ -141,7 +143,7 @@ class _EventDetailScreenState extends State<EventDetailScreen>
     }
     _refreshing = true;
     try {
-      final fresh = await _api.seatMap(widget.event.id);
+      final fresh = await _prices();
       if (!mounted || _opening || ModalRoute.of(context)?.isCurrent != true) {
         return;
       }
@@ -393,9 +395,8 @@ class _EventDetailScreenState extends State<EventDetailScreen>
                               if (snap.hasError)
                                 Center(
                                     child: TextButton(
-                                        onPressed: () => setState(() =>
-                                            _initialMap =
-                                                _api.seatMap(event.id)),
+                                        onPressed: () => setState(
+                                            () => _initialMap = _prices()),
                                         child: const Text(
                                             'Unable to load pricing. Retry')))
                               else

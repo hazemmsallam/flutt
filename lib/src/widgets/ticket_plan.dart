@@ -442,7 +442,7 @@ class PlanLegend extends StatelessWidget {
                   const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
         ]);
     return Wrap(spacing: 20, runSpacing: 11, children: [
-      if (map.seats.isNotEmpty) ...[
+      if (map.seats.isNotEmpty || map.hasIndividualSeats) ...[
         item(const [Colors.grey], 'Unavailable'),
         item(const [ticketOrange], 'Selection', check: true),
       ],
