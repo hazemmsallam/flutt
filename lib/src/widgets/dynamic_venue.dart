@@ -11,6 +11,7 @@ import '../diagnostics/diagnostics_log.dart';
 import '../models/seat_map.dart';
 import 'venue_tour.dart';
 import 'viewer_assets.dart';
+import 'youtube_video.dart';
 
 /// Only the drawing and map selections cross the viewer boundary. Keep the
 /// camera intact when availability or ticket quantities change.
@@ -197,6 +198,7 @@ class DynamicVenueState extends State<DynamicVenue> {
     };
     DiagnosticsLog.event('Live 3D $outcome event=${widget.map.eventId} '
         'stage=$stage startupMs=${_startup?.elapsedMilliseconds} '
+        'networkBytes=${_assets?.networkBytes ?? 0} '
         '${_assets?.debugSummary ?? 'files=not-started'}');
   }
 
@@ -264,6 +266,10 @@ class DynamicVenueState extends State<DynamicVenue> {
               setState(() => _rendered = true);
               _logOutcome('shown');
             }
+          case 'playStadiumVideo':
+            if (_rendered && ModalRoute.of(context)?.isCurrent == true) {
+              unawaited(_openStadiumVideo());
+            }
           case 'toggleSeat':
             if (_rendered && ModalRoute.of(context)?.isCurrent == true) {
               final seat = _session.requestedSeat(message);
@@ -288,6 +294,38 @@ class DynamicVenueState extends State<DynamicVenue> {
       return null;
     });
     unawaited(_invoke('start'));
+  }
+
+  // Never accept a URL from the WebView. Only play the current layout's saved ID.
+  Future<void> _openStadiumVideo() async {
+    for (final t in widget.map.tables) {
+      final media = t.viewerData?['stadiumMedia'];
+      if (media is! Map) continue;
+      final id = media['youtubeId'];
+      if (id is! String || !RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(id)) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => Dialog(
+          insetPadding: const EdgeInsets.symmetric(horizontal: 12),
+          backgroundColor: Colors.black,
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 720),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Align(
+                  alignment: Alignment.centerRight,
+                  child: CloseButton(
+                      color: Colors.white,
+                      onPressed: () => Navigator.pop(ctx))),
+              Flexible(
+                  child: AspectRatio(
+                      aspectRatio: 16 / 9, child: YouTubePlayer(videoId: id))),
+            ]),
+          ),
+        ),
+      );
+      return;
+    }
   }
 
   Future<void> _invoke(String method, [String? data]) async {

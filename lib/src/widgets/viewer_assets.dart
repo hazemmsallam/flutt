@@ -18,6 +18,8 @@ class ViewerAssets {
   // Summarize once at the viewer boundary. Never log paths or response data.
   int _loaded = 0, _pending = 0;
   String? _firstError;
+  int _networkBytes = 0;
+  int get networkBytes => _networkBytes;
 
   String get debugSummary =>
       'filesLoaded=$_loaded pending=$_pending firstFileError=${_firstError ?? 'none'}';
@@ -64,7 +66,10 @@ class ViewerAssets {
     try {
       final bytes = await _fetch(Uri.parse(baseUrl).resolve(path))
           .timeout(const Duration(seconds: 12));
-      if (kDebugMode && bytes != null) _loaded++;
+      if (kDebugMode && bytes != null) {
+        _loaded++;
+        _networkBytes += bytes.length;
+      }
       return bytes;
     } on TimeoutException {
       return _reject('timeout-12s');

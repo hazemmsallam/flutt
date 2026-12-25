@@ -3,10 +3,15 @@ import 'dart:ui' show Offset;
 import '../models/seat_map.dart';
 
 String venueTourJson(SeatMap map) {
+  // WebView limits each message to 4 Mi characters. Preserve fractional coordinates.
+  num compact(double value) =>
+      value == value.truncate() ? value.toInt() : value;
   List<Map<String, double>> points(List<Offset> values) => [
         for (final p in values) {'x': p.dx, 'y': p.dy}
       ];
   return jsonEncode({
+    if (map.tables.any((t) => t.viewerData?['stadiumMedia'] != null))
+      'supportsStadiumVideo': true,
     'venueStyle': map.venueStyle,
     'layoutWidth': map.layoutWidth,
     'layoutHeight': map.layoutHeight,
@@ -26,14 +31,14 @@ String venueTourJson(SeatMap map) {
           'seatId': s.id,
           'label': s.label,
           'rowLabel': s.rowLabel ?? s.label.replaceFirst(RegExp(r'-\d+$'), ''),
-          'seatNumber': s.seatNumber,
+          // The viewer selects by seatId and displays label, never seatNumber.
           'sectionName': s.sectionName,
           'sectionKey': s.sectionId == null ? null : 'section:${s.sectionId}',
-          'layoutX': s.x,
-          'layoutY': s.y,
-          'layoutWidth': s.w,
-          'layoutHeight': s.h,
-          'rotationDegrees': s.rotation,
+          'layoutX': compact(s.x),
+          'layoutY': compact(s.y),
+          'layoutWidth': compact(s.w),
+          'layoutHeight': compact(s.h),
+          'rotationDegrees': compact(s.rotation),
         }
     ],
     if (map.offers.isNotEmpty)

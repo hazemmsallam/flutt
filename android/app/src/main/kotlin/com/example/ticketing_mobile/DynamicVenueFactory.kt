@@ -68,6 +68,7 @@ private fun validatedMessage(raw: String): String? {
                 (id as Number).toLong() !in 1..9007199254740991L) return null
             """{"type":"$type","$field":$id}"""
         }
+        "playStadiumVideo" -> if (json.length() == 1) """{"type":"playStadiumVideo"}""" else null
         "rendered" -> if (json.length() == 1) """{"type":"rendered"}""" else null
         // An explicit JS error or a malformed message both trigger fallback.
         else -> null
