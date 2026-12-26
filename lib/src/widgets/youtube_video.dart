@@ -11,9 +11,11 @@ class YouTubePlayer extends StatefulWidget {
   const YouTubePlayer({
     super.key,
     required this.videoId,
+    this.loop = false,
   });
 
   final String videoId;
+  final bool loop;
   static const _channel = MethodChannel('ticketing/youtube');
 
   static Future<void> _copyLink(BuildContext context, String videoId) async {
@@ -97,7 +99,10 @@ class _YouTubePlayerState extends State<YouTubePlayer> {
               height: width * 9 / 16,
               child: AndroidView(
                 viewType: 'ticketing-youtube',
-                creationParams: {'videoId': widget.videoId},
+                creationParams: {
+                  'videoId': widget.videoId,
+                  if (widget.loop) 'loop': true,
+                },
                 creationParamsCodec: const StandardMessageCodec(),
               ),
             ));

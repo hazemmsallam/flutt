@@ -57,7 +57,7 @@ class VenueYouTube(engine: FlutterEngine, private val app: Context) :
     }
 
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView =
-        Player(context, videoId(args)).also { players.add(it) }
+        Player(context, videoId(args), (args as? Map<*, *>)?.get("loop") == true).also { players.add(it) }
 
     fun pause() = players.forEach { it.pause() }
     fun resume() = players.forEach { it.browser?.onResume() }
@@ -67,7 +67,7 @@ class VenueYouTube(engine: FlutterEngine, private val app: Context) :
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private inner class Player(context: Context, id: String?) : PlatformView {
+    private inner class Player(context: Context, id: String?, loop: Boolean) : PlatformView {
         private val frame = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
         var browser: WebView? = null
             private set
@@ -75,6 +75,8 @@ class VenueYouTube(engine: FlutterEngine, private val app: Context) :
         init {
             if (id != null) {
                 // The Android application ID identifies this embed to YouTube via Referer.
+
+                val repeat = if (loop) "&amp;loop=1&amp;playlist=$id" else ""
                 val origin = "https://${app.packageName.lowercase()}"
                 val web = WebView(context)
                 browser = web
@@ -124,7 +126,7 @@ class VenueYouTube(engine: FlutterEngine, private val app: Context) :
                     </head><body>
                     <iframe id="player" title="YouTube" onload="document.body.className='loaded'"
                       allow="autoplay; encrypted-media; picture-in-picture"
-                      src="https://www.youtube.com/embed/$id?autoplay=1&amp;playsinline=1&amp;enablejsapi=1&amp;origin=$origin"></iframe>
+                      src="https://www.youtube.com/embed/$id?autoplay=1$repeat&amp;playsinline=1&amp;enablejsapi=1&amp;origin=$origin"></iframe>
                     </body></html>
                 """.trimIndent()
                 web.loadDataWithBaseURL("$origin/", html, "text/html", "utf-8", null)
@@ -133,8 +135,7 @@ class VenueYouTube(engine: FlutterEngine, private val app: Context) :
 
         fun pause() {
             browser?.evaluateJavascript(
-                """document.getElementById('player')?.contentWindow.postMessage('{"event":"command","func":"pauseVideo","args":[]}', 'https://www.youtube.com')""",
-                null
+                """document.getElementById('player')?.contentWindow.postMessage('{"event":"command","func":"pauseVideo","args":[]}', 'https://www.youtube.com')""", null
             )
             browser?.onPause()
         }

@@ -181,6 +181,8 @@ class DynamicVenueState extends State<DynamicVenue> {
   }
 
   void _detach() {
+    _screenUrl = null;
+    _screenFrame = null;
     _timeout?.cancel();
     _channel?.setMethodCallHandler(null);
     _channel = null;
@@ -275,6 +277,17 @@ class DynamicVenueState extends State<DynamicVenue> {
               setState(() => _rendered = true);
               _logOutcome('shown');
             }
+          case 'stadiumFrame':
+            final values = message['values'];
+            if (_rendered &&
+                values is List &&
+                (values.isEmpty ||
+                    (values.length == 8 &&
+                        values.every((v) => v is int && v.abs() <= 800000)))) {
+              setState(() => _screenFrame = values.isEmpty
+                  ? null
+                  : values.cast<int>().map((n) => n / 100000).toList());
+            }
           case 'playStadiumVideo':
             if (_rendered && ModalRoute.of(context)?.isCurrent == true) {
               unawaited(_openStadiumVideo());
@@ -303,6 +316,58 @@ class DynamicVenueState extends State<DynamicVenue> {
       return null;
     });
     unawaited(_invoke('start'));
+  }
+
+  String? _screenUrl;
+  List<double>? _screenFrame;
+  Map? get _stadium {
+    for (final t in widget.map.tables) {
+      final media = t.viewerData?['stadiumMedia'];
+      if (media is Map) return media;
+    }
+    return null;
+  }
+
+  // The viewer only supplies a normalized projection, never HTML or video IDs.
+  Widget _screenPlayer(List<double> p) {
+    final id = _stadium?['youtubeId'];
+    if (id is! String || !RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(id)) {
+      return const SizedBox.shrink();
+    }
+    return LayoutBuilder(builder: (context, bounds) {
+      final w = bounds.maxWidth, h = bounds.maxHeight;
+      final matrix = p.every((v) => v == 0)
+          ? Matrix4.identity()
+          : Matrix4(
+              p[0] * w / 640,
+              p[1] * h / 640,
+              0,
+              p[6] / 640,
+              p[2] * w / 360,
+              p[3] * h / 360,
+              0,
+              p[7] / 360,
+              0,
+              0,
+              1,
+              0,
+              p[4] * w,
+              p[5] * h,
+              0,
+              1,
+            );
+      return ClipRect(
+          child: OverflowBox(
+        alignment: Alignment.topLeft,
+        minWidth: 640,
+        maxWidth: 640,
+        minHeight: 360,
+        maxHeight: 360,
+        child: Transform(
+            transform: matrix,
+            child: YouTubePlayer(videoId: id, key: ValueKey(id), loop: true)),
+      ));
+    });
   }
 
   // Never accept a URL from the WebView. Only play the current layout's saved ID.
@@ -349,6 +414,11 @@ class DynamicVenueState extends State<DynamicVenue> {
   void _sync() {
     // The viewer may be ready before the seats are here. They follow in didUpdateWidget.
     if (!widget.map.complete) return;
+    final clip = _stadium?['mp4Url'];
+    if (clip is String && clip != _screenUrl) {
+      _screenUrl = clip;
+      unawaited(_invoke('stadiumSource', clip));
+    }
     final admissions = _admissions;
     _sentAdmissions = admissions == null ? null : Map.of(admissions);
     unawaited(_invoke(
@@ -389,6 +459,10 @@ class DynamicVenueState extends State<DynamicVenue> {
           Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer())
         },
       ),
+      // Hide the projection without pausing the live stadium feed.
+      if (_screenFrame case final frame?)
+        Offstage(
+            offstage: frame.every((v) => v == 0), child: _screenPlayer(frame)),
       if (!_rendered)
         const ColoredBox(
             color: Color(0xff151421),

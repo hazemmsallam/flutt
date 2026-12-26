@@ -10,8 +10,11 @@ String venueTourJson(SeatMap map) {
         for (final p in values) {'x': p.dx, 'y': p.dy}
       ];
   return jsonEncode({
-    if (map.tables.any((t) => t.viewerData?['stadiumMedia'] != null))
+    if (map.tables.any((t) => t.viewerData?['stadiumMedia'] != null)) ...{
       'supportsStadiumVideo': true,
+      'supportsInlineScreen': true,
+      'screenAutoplay': true
+    },
     'venueStyle': map.venueStyle,
     'layoutWidth': map.layoutWidth,
     'layoutHeight': map.layoutHeight,
