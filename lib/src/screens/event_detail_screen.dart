@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api/api_client.dart';
 import '../diagnostics/diagnostics_log.dart';
@@ -319,13 +321,23 @@ class _EventDetailScreenState extends State<EventDetailScreen>
               backgroundColor: planBackground,
               body: Stack(children: [
                 ListView(padding: EdgeInsets.zero, children: [
-                  _Hero(event: event),
+                  // The scrolling list fixes the width and lets the decoded
+                  // poster choose its height, including for portrait artwork.
+                  FutureBuilder<EventDetail>(
+                    future: _detail,
+                    builder: (context, snapshot) => EventPoster(
+                      imageUrl: snapshot.data?.imageUrl ?? event.imageUrl,
+                      fit: BoxFit.contain,
+                    ),
+                  ),
                   Padding(
                       padding: EdgeInsets.fromLTRB(
-                          16 + insets.left, 22, 16 + insets.right, 24),
+                          16 + insets.left, 8, 16 + insets.right, 24),
                       child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            _EventActions(event: event),
+                            const SizedBox(height: 8),
                             Text(event.name,
                                 style: const TextStyle(
                                     fontSize: 23, fontWeight: FontWeight.w800)),
@@ -502,7 +514,10 @@ class _EventDetailScreenState extends State<EventDetailScreen>
                 Positioned(
                     left: 8,
                     top: MediaQuery.paddingOf(context).top + 4,
-                    child: const BackButton(color: Colors.white)),
+                    child: const Material(
+                        color: Colors.black54,
+                        shape: CircleBorder(),
+                        child: BackButton(color: Colors.white))),
               ]),
               bottomNavigationBar: hold != null
                   ? SafeArea(
@@ -546,130 +561,105 @@ class _EventDetailScreenState extends State<EventDetailScreen>
       });
 }
 
-/// Hero poster with tagline + category pill overlaid, matching the Figma detail header.
-class _Hero extends StatelessWidget {
-  const _Hero({required this.event});
-  final EventSummary event;
+String _dateLine(EventSummary event) => event.startAt == null
+    ? 'Date TBA'
+    : DateFormat('d MMMM yyyy • h:mm a').format(event.startAt!);
 
-  @override
-  Widget build(BuildContext context) => SizedBox(
-        height: MediaQuery.sizeOf(context).width.clamp(300.0, 440.0) * .84,
-        width: double.infinity,
-        child: Stack(fit: StackFit.expand, children: [
-          EventPoster(imageUrl: event.imageUrl),
-          const DecoratedBox(
-              decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                Color(0x66000000),
-                Colors.transparent,
-                Color(0xDD101113),
-              ],
-                      stops: [
-                0.0,
-                0.35,
-                1.0
-              ]))),
-          Positioned(
-              left: 20,
-              top: 76,
-              right: 20,
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    if (event.tagline?.isNotEmpty == true) ...[
-                      Text(event.tagline!.toUpperCase(),
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                              letterSpacing: 6,
-                              fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 4),
-                    ],
-                  ])),
-          Positioned(
-              left: 20,
-              right: 20,
-              bottom: 70,
-              child: Text(event.name.toUpperCase(),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 42,
-                      height: 0.95,
-                      letterSpacing: 2,
-                      fontWeight: FontWeight.w900,
-                      shadows: [
-                        Shadow(blurRadius: 18, color: Colors.black54)
-                      ]))),
-          Positioned(
-              left: 20,
-              bottom: 20,
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                decoration: BoxDecoration(
-                    color: AppColors.orange,
-                    borderRadius: BorderRadius.circular(20)),
-                child: Text(event.category ?? 'Events',
-                    style: const TextStyle(
-                        color: Colors.black,
-                        fontWeight: FontWeight.w800,
-                        fontSize: 13)),
-              )),
-          Positioned(
-              right: 20,
-              bottom: 20,
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                decoration: BoxDecoration(
-                    color: AppColors.orange,
-                    borderRadius: BorderRadius.circular(26)),
-                child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.ios_share, size: 20, color: Colors.black),
-                  SizedBox(width: 14),
-                  Icon(Icons.location_on, size: 20, color: Colors.black),
-                ]),
-              )),
-        ]),
-      );
+void _notify(BuildContext context, String message) {
+  if (context.mounted) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
 }
 
-/// Date-time and venue, side by side like the Figma meta row.
+Future<void> _openMap(BuildContext context, EventSummary event) async {
+  final uri = event.mapsUri;
+  if (uri == null) return;
+  try {
+    if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+  } catch (_) {
+    // Share the same visible failure for an absent or rejected system handler.
+  }
+  if (context.mounted) _notify(context, 'Could not open Google Maps.');
+}
+
+class _EventActions extends StatelessWidget {
+  const _EventActions({required this.event});
+  final EventSummary event;
+
+  Future<void> _share(BuildContext context) async {
+    final box = context.findRenderObject() as RenderBox;
+    try {
+      final result = await SharePlus.instance.share(ShareParams(
+        text: event.shareText(_dateLine(event)),
+        subject: event.name,
+        sharePositionOrigin: box.localToGlobal(Offset.zero) & box.size,
+      ));
+      if (result.status == ShareResultStatus.unavailable && context.mounted) {
+        _notify(context, 'Sharing is unavailable on this device.');
+      }
+    } catch (_) {
+      if (context.mounted) _notify(context, 'Could not share this event.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Row(children: [
+        Expanded(
+            child: Text(event.category ?? 'Events',
+                style: const TextStyle(
+                    color: AppColors.orange, fontWeight: FontWeight.w700))),
+        Material(
+          color: AppColors.orange,
+          borderRadius: BorderRadius.circular(28),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Builder(
+                builder: (button) => IconButton(
+                      icon: const Icon(Icons.ios_share, color: Colors.black),
+                      tooltip: 'Share event',
+                      onPressed: () => _share(button),
+                    )),
+            if (event.mapsUri != null)
+              IconButton(
+                icon: const Icon(Icons.location_on, color: Colors.black),
+                tooltip: 'Open in Google Maps',
+                onPressed: () => _openMap(context, event),
+              ),
+          ]),
+        ),
+      ]);
+}
+
 class _MetaRow extends StatelessWidget {
   const _MetaRow({required this.event});
   final EventSummary event;
 
   @override
   Widget build(BuildContext context) {
-    final date = event.startAt == null
-        ? 'Date TBA'
-        : DateFormat('d MMMM • h:mm a').format(event.startAt!);
-    final venueLine = event.hallAddress?.isNotEmpty == true
-        ? '${event.hallName} · ${event.hallAddress}'
-        : event.hallName;
-    return Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-      const Icon(Icons.calendar_today_outlined,
-          size: 16, color: AppColors.orange),
-      const SizedBox(width: 6),
-      Flexible(
-          child: Text(date,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                  color: AppColors.muted, fontWeight: FontWeight.w600))),
-      const SizedBox(width: 14),
-      const Icon(Icons.location_on_outlined, size: 16, color: AppColors.orange),
-      const SizedBox(width: 6),
-      Flexible(
-          child: Text(venueLine,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                  color: AppColors.muted, fontWeight: FontWeight.w600))),
+    final hasLocation = event.mapsUri != null;
+    const style =
+        TextStyle(color: AppColors.muted, fontWeight: FontWeight.w600);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        const Icon(Icons.calendar_today_outlined,
+            size: 18, color: AppColors.orange),
+        const SizedBox(width: 8),
+        Expanded(child: Text(_dateLine(event), style: style)),
+      ]),
+      InkWell(
+        onTap: hasLocation ? () => _openMap(context, event) : null,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Row(children: [
+            const Icon(Icons.location_on_outlined,
+                size: 18, color: AppColors.orange),
+            const SizedBox(width: 8),
+            Expanded(child: Text(event.locationLabel, style: style)),
+            if (hasLocation)
+              const Icon(Icons.open_in_new, size: 16, color: AppColors.orange),
+          ]),
+        ),
+      ),
     ]);
   }
 }

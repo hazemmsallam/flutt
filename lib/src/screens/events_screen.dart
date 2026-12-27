@@ -103,6 +103,7 @@ class _EventsScreenState extends State<EventsScreen> with EventEndTimer {
               return (_category == 'All' || e.category == _category) &&
                   (e.name.toLowerCase().contains(q) ||
                       e.hallName.toLowerCase().contains(q) ||
+                      (e.hallAddress?.toLowerCase().contains(q) ?? false) ||
                       (e.category?.toLowerCase().contains(q) ?? false));
             }).toList();
             final feed = RefreshIndicator(
@@ -287,7 +288,7 @@ class _EventCard extends StatelessWidget {
                             : DateFormat('EEE, d MMM • h:mm a')
                                 .format(event.startAt!)),
                     const SizedBox(height: 8),
-                    _IconText(Icons.location_on_outlined, event.hallName),
+                    _IconText(Icons.location_on_outlined, event.locationLabel),
                     const SizedBox(height: 14),
                     Align(
                         alignment: Alignment.centerRight,
@@ -314,14 +315,22 @@ class _EventCard extends StatelessWidget {
 }
 
 class EventPoster extends StatelessWidget {
-  const EventPoster({super.key, this.imageUrl});
+  const EventPoster({super.key, this.imageUrl, this.fit = BoxFit.cover});
+  final BoxFit fit;
   final String? imageUrl;
   @override
   Widget build(BuildContext context) {
     if (imageUrl?.isNotEmpty == true) {
-      return Image.network(resolveEventImage(imageUrl!),
-          fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => const _PosterFallback());
+      return Image.network(
+        resolveEventImage(imageUrl!),
+        fit: fit,
+        frameBuilder: fit == BoxFit.contain
+            ? (context, child, frame, _) => frame == null
+                ? const AspectRatio(aspectRatio: 16 / 9)
+                : child
+            : null,
+        errorBuilder: (_, __, ___) => const _PosterFallback(),
+      );
     }
     return const _PosterFallback();
   }

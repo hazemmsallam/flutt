@@ -38,6 +38,7 @@ class EventDetail {
     required this.description,
     required this.pricing,
     this.endAt,
+    this.imageUrl,
     this.hallImageUrls = const [],
     this.hallVideo,
     this.tables = const [],
@@ -45,6 +46,8 @@ class EventDetail {
 
   final String description;
   final DateTime? endAt;
+  // An omitted field keeps the list poster. An explicit null removes it.
+  final String? imageUrl;
   final List<EventPrice> pricing;
   final List<String> hallImageUrls;
   final HallVideo? hallVideo;
@@ -64,6 +67,9 @@ class EventDetail {
   factory EventDetail.fromJson(Map<String, dynamic> json) => EventDetail(
         description: (json['description'] ?? '') as String,
         endAt: DateTime.tryParse(json['endAt']?.toString() ?? '')?.toLocal(),
+        imageUrl: json.containsKey('imageUrl')
+            ? (json['imageUrl'] as String?)?.trim() ?? ''
+            : null,
         hallImageUrls: _hallImages(json['hall']),
         hallVideo: HallVideo.fromHall(json['hall']),
         tables: TableOffer.read(json),
