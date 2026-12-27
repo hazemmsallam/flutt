@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ticketing_mobile/src/widgets/viewer_manifest.dart';
+import 'signed_fixture.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -56,6 +59,7 @@ SeatMap hall(
     });
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   test('remote 2D requires an explicit v1 plan and forwards only known modes',
       () {
     SeatMap plan(List<String> modes) => SeatMap.fromJson({
@@ -109,8 +113,16 @@ void main() {
   });
   test('only approved files from the API host and viewer directory load',
       () async {
+    final fixture = await signedFiles({
+      entry: 'asset',
+      '/viewer/v1/ok.js': 'asset',
+      '/viewer/v1/redirect.js': 'redirect',
+      '/viewer/v1/bad.js': 'asset'
+    });
     final paths = <String>[];
-    final assets = ViewerAssets(local, entry, client: MockClient((req) async {
+    final assets = ViewerAssets(local, entry, trust: fixture.trust,
+        client: MockClient((req) async {
+      if (req.url.path == ViewerAssets.manifestPath) return fixture.response;
       expect(req.url.origin, local);
       expect(req.followRedirects, isFalse);
       expect(req.headers.containsKey('X-Customer-Ref'), isFalse);
@@ -147,8 +159,12 @@ void main() {
     ]);
   });
   test('viewer file summary keeps only the first sanitized failure', () async {
+    final fixture = await signedFiles(
+        {entry: 'ok', '/viewer/v1/private.js': 'private response'});
     for (final error in ['network', 'http-403', 'unexpected-type', 'empty']) {
-      final assets = ViewerAssets(local, entry, client: MockClient((req) async {
+      final assets = ViewerAssets(local, entry, trust: fixture.trust,
+          client: MockClient((req) async {
+        if (req.url.path == ViewerAssets.manifestPath) return fixture.response;
         if (req.url.path == entry) {
           return http.Response('ok', 200,
               headers: {'content-type': 'text/html'});
@@ -173,8 +189,9 @@ void main() {
 
   testWidgets('a pending file reaches its own 12s timeout', (tester) async {
     final response = Completer<http.Response>();
-    final assets =
-        ViewerAssets(local, entry, client: MockClient((_) => response.future));
+    final assets = ViewerAssets(local, entry,
+        trust: const ViewerTrust(current: 'pending'),
+        client: MockClient((_) => response.future));
     addTearDown(assets.close);
     final bytes = assets.read(entry);
     await tester.pump(const Duration(seconds: 11));

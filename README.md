@@ -35,6 +35,31 @@ into another project, point the import at its local `ticketing_mobile.dart`.
   for development. The test gateway associates bookings with the supplied
   token, so a changed token can start a separate booking history.
 
+## Signed viewer setup for Android
+
+For the standalone app and the host app, get the public settings JSON from
+the release owner through a trusted channel. Keep it outside source control.
+Pass it when building the app that runs Flutter.
+
+```sh
+flutter pub get
+flutter run --dart-define-from-file=../ticketing-preview.json
+```
+
+The file contains the API origin in `API_BASE_URL`, a base64-encoded
+32-byte Ed25519 public key in `VIEWER_PUBLIC_KEY` and a positive release
+floor in `VIEWER_MIN_VERSION`. A planned key rotation can include
+`VIEWER_NEXT_PUBLIC_KEY`. Never include a private signing key or user token.
+Rebuild after changing these settings. If copying the feature into a host,
+include the crypto, cryptography and shared_preferences dependencies from
+pubspec.yaml and keep the Android registration below.
+
+Both server map modes require a valid signed `/viewer/v1/manifest.json`
+and matching assets. Without a pin, the app falls back to the built-in 2D
+map. For `untrusted-release`, check the build pin, release number, expiry
+and device clock. For `integrity`, verify the deployed files and manifest
+belong to the same release.
+
 ## Live 3D in an Android host
 
 Importing Dart alone leaves the Android view unregistered. Include
