@@ -6,16 +6,16 @@ import 'package:flutter/services.dart';
 
 import '../theme/app_theme.dart';
 
-/// Created only after the user taps the hall's video tile.
+/// Hall gallery playback is interactive. Projected stadium boards are display-only.
 class YouTubePlayer extends StatefulWidget {
   const YouTubePlayer({
     super.key,
     required this.videoId,
-    this.loop = false,
+    this.stadiumScreen = false,
   });
 
   final String videoId;
-  final bool loop;
+  final bool stadiumScreen;
   static const _channel = MethodChannel('ticketing/youtube');
 
   static Future<void> _copyLink(BuildContext context, String videoId) async {
@@ -101,7 +101,7 @@ class _YouTubePlayerState extends State<YouTubePlayer> {
                 viewType: 'ticketing-youtube',
                 creationParams: {
                   'videoId': widget.videoId,
-                  if (widget.loop) 'loop': true,
+                  if (widget.stadiumScreen) 'stadiumScreen': true,
                 },
                 creationParamsCodec: const StandardMessageCodec(),
               ),
@@ -111,6 +111,12 @@ class _YouTubePlayerState extends State<YouTubePlayer> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      Center(child: LayoutBuilder(builder: _player));
+  Widget build(BuildContext context) {
+    final player = Center(child: LayoutBuilder(builder: _player));
+    if (!widget.stadiumScreen) return player;
+    // Keep gestures on the seating map, even when they start on the screen.
+    return ExcludeFocus(
+      child: ExcludeSemantics(child: IgnorePointer(child: player)),
+    );
+  }
 }

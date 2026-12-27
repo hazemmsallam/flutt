@@ -20,6 +20,7 @@ class SeatMap {
     this.maxTicketsPerBooking,
     this.seatMap3d = false,
     this.viewerUrl,
+    this.viewerBundle,
     this.viewerVersion,
     this.viewerConfig,
     this.isStadium = false,
@@ -46,6 +47,7 @@ class SeatMap {
   final bool seatMap3d;
   final bool isStadium;
   final String? viewerUrl;
+  final String? viewerBundle;
   final int? viewerVersion;
   final Map<String, dynamic>? viewerConfig;
 
@@ -172,6 +174,7 @@ class SeatMap {
         seatMap3d: j['seatMap3d'] == true,
         viewerUrl: j['viewerUrl'] is String ? j['viewerUrl'] as String : null,
         viewerConfig: _viewerConfig(j),
+        viewerBundle: j['viewerBundle'] as String?,
         isStadium: j['hallType'] == 'STADIUM',
         viewerVersion:
             j['viewerVersion'] is int ? j['viewerVersion'] as int : null,

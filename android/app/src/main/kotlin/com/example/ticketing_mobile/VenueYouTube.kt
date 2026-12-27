@@ -57,7 +57,7 @@ class VenueYouTube(engine: FlutterEngine, private val app: Context) :
     }
 
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView =
-        Player(context, videoId(args), (args as? Map<*, *>)?.get("loop") == true).also { players.add(it) }
+        Player(context, videoId(args), (args as? Map<*, *>)?.get("stadiumScreen") == true).also { players.add(it) }
 
     fun pause() = players.forEach { it.pause() }
     fun resume() = players.forEach { it.browser?.onResume() }
@@ -67,7 +67,7 @@ class VenueYouTube(engine: FlutterEngine, private val app: Context) :
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private inner class Player(context: Context, id: String?, loop: Boolean) : PlatformView {
+    private inner class Player(context: Context, id: String?, stadiumScreen: Boolean) : PlatformView {
         private val frame = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
         var browser: WebView? = null
             private set
@@ -76,10 +76,17 @@ class VenueYouTube(engine: FlutterEngine, private val app: Context) :
             if (id != null) {
                 // The Android application ID identifies this embed to YouTube via Referer.
 
-                val repeat = if (loop) "&amp;loop=1&amp;playlist=$id" else ""
+                val options = if (stadiumScreen) {
+                    "&amp;loop=1&amp;playlist=$id&amp;controls=0&amp;disablekb=1&amp;fs=0"
+                } else ""
                 val origin = "https://${app.packageName.lowercase()}"
                 val web = WebView(context)
                 browser = web
+                if (stadiumScreen) {
+                    web.isFocusable = false
+                    web.isFocusableInTouchMode = false
+                    web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                }
                 frame.addView(web)
                 web.setBackgroundColor(Color.BLACK)
                 // Do not flash Android's default video icon before YouTube's first frame.
@@ -93,8 +100,7 @@ class VenueYouTube(engine: FlutterEngine, private val app: Context) :
                     allowFileAccess = false
                     allowContentAccess = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    // Flutter creates this view only after the user taps Play.
-                    // That tap does not transfer to the newly created WebView.
+                    // Boards autoplay. A gallery tap also happens before WebView creation.
                     mediaPlaybackRequiresUserGesture = false
                 }
                 web.webViewClient = object : WebViewClient() {
@@ -104,7 +110,7 @@ class VenueYouTube(engine: FlutterEngine, private val app: Context) :
                         if (!request.isForMainFrame) return false
                         // Keep the local player document pinned. A user-tapped YouTube
                         // link can leave the app, but redirects cannot open another app.
-                        if (request.hasGesture() && uri.host in setOf("www.youtube.com", "m.youtube.com", "youtube.com")) {
+                        if (!stadiumScreen && request.hasGesture() && uri.host in setOf("www.youtube.com", "m.youtube.com", "youtube.com")) {
                             open(uri)
                         }
                         return true
@@ -126,7 +132,7 @@ class VenueYouTube(engine: FlutterEngine, private val app: Context) :
                     </head><body>
                     <iframe id="player" title="YouTube" onload="document.body.className='loaded'"
                       allow="autoplay; encrypted-media; picture-in-picture"
-                      src="https://www.youtube.com/embed/$id?autoplay=1$repeat&amp;playsinline=1&amp;enablejsapi=1&amp;origin=$origin"></iframe>
+                      src="https://www.youtube.com/embed/$id?autoplay=1$options&amp;playsinline=1&amp;enablejsapi=1&amp;origin=$origin"></iframe>
                     </body></html>
                 """.trimIndent()
                 web.loadDataWithBaseURL("$origin/", html, "text/html", "utf-8", null)

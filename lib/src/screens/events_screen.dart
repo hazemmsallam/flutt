@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
@@ -13,8 +16,17 @@ import 'bookings_screen.dart';
 import 'event_detail_screen.dart';
 
 class EventsScreen extends StatefulWidget {
-  const EventsScreen({super.key, this.api});
+  const EventsScreen({
+    super.key,
+    this.api,
+    this.restoreOrientations = const [],
+  });
+
   final ApiClient? api;
+
+  /// Host orientation policy on exit. An empty list returns control to the OS.
+  final List<DeviceOrientation> restoreOrientations;
+
   @override
   State<EventsScreen> createState() => _EventsScreenState();
 }
@@ -48,6 +60,8 @@ class _EventsScreenState extends State<EventsScreen> with EventEndTimer {
 
   @override
   void dispose() {
+    unawaited(
+        SystemChrome.setPreferredOrientations(widget.restoreOrientations));
     if (widget.api == null) _api.close();
     super.dispose();
   }
@@ -55,6 +69,9 @@ class _EventsScreenState extends State<EventsScreen> with EventEndTimer {
   @override
   void initState() {
     super.initState();
+    // This route stays mounted under the booking flow, including in a host app.
+    unawaited(SystemChrome.setPreferredOrientations(
+        const [DeviceOrientation.portraitUp]));
     _future = DiagnosticsLog.step('Events', _api.availableEvents);
     _refreshHold();
   }
@@ -243,10 +260,6 @@ class _EventCard extends StatelessWidget {
                 width: double.infinity,
                 child: Stack(fit: StackFit.expand, children: [
                   EventPoster(imageUrl: event.imageUrl),
-                  Positioned(
-                      top: 14,
-                      left: 14,
-                      child: _Badge(event.category ?? 'Event')),
                   if (eventHasEnded(event.endAt))
                     const Positioned(
                         top: 14,
@@ -268,11 +281,26 @@ class _EventCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(event.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 20, fontWeight: FontWeight.w800)),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Text(event.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 20, fontWeight: FontWeight.w800)),
+                        ),
+                        const SizedBox(width: 8),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 112),
+                          child: _Badge(
+                              event.category?.trim().isNotEmpty == true
+                                  ? event.category!.trim()
+                                  : 'Event'),
+                        ),
+                      ],
+                    ),
                     if (event.tagline?.isNotEmpty == true) ...[
                       const SizedBox(height: 4),
                       Text(event.tagline!,
@@ -325,9 +353,8 @@ class EventPoster extends StatelessWidget {
         resolveEventImage(imageUrl!),
         fit: fit,
         frameBuilder: fit == BoxFit.contain
-            ? (context, child, frame, _) => frame == null
-                ? const AspectRatio(aspectRatio: 16 / 9)
-                : child
+            ? (context, child, frame, _) =>
+                frame == null ? const AspectRatio(aspectRatio: 16 / 9) : child
             : null,
         errorBuilder: (_, __, ___) => const _PosterFallback(),
       );
@@ -336,21 +363,20 @@ class EventPoster extends StatelessWidget {
   }
 }
 
-/// Rewrites a stored image URL to go through the client's API base, so a poster
-/// uploaded via admin (which saved `http://localhost:8082/...`) still loads on a
-/// phone that reaches the backend over ngrok. Absolute URLs whose host matches
-/// the base are kept as-is; everything else has its scheme+host replaced.
+/// Only local uploads need the phone's API origin. Keep CDN signatures intact.
 String resolveEventImage(String stored) {
-  final src = Uri.tryParse(stored);
+  final value = stored.trim();
+  final src = Uri.tryParse(value);
   final base = Uri.parse(Config.baseUrl);
-  if (src == null) return stored;
-  if (!src.hasScheme) {
-    return base.resolve(stored).toString();
+  if (src == null) return value;
+  if (!src.hasAuthority) return base.resolveUri(src).toString();
+  if (const {'localhost', '127.0.0.1', '::1', '10.0.2.2'}.contains(src.host) &&
+      src.path.startsWith('/uploads/')) {
+    return base
+        .replace(path: src.path, query: src.hasQuery ? src.query : null)
+        .toString();
   }
-  // Keep the path & query, swap scheme+host+port to the client's current base.
-  return base
-      .replace(path: src.path, query: src.hasQuery ? src.query : null)
-      .toString();
+  return src.hasScheme ? value : base.resolveUri(src).toString();
 }
 
 class _PosterFallback extends StatelessWidget {
@@ -370,7 +396,7 @@ class _PosterFallback extends StatelessWidget {
 }
 
 class _Badge extends StatelessWidget {
-  const _Badge(this.text, {this.color = const Color(0xDD171719)});
+  const _Badge(this.text, {this.color = AppColors.raised});
   final String text;
   final Color color;
   @override
@@ -379,6 +405,8 @@ class _Badge extends StatelessWidget {
         decoration: BoxDecoration(
             color: color, borderRadius: BorderRadius.circular(20)),
         child: Text(text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
       );
 }

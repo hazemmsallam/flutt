@@ -23,6 +23,11 @@ Call `await configureTicketing()` once during host startup. Open
 `const ticketing.EventsScreen()` from your navigator. If the feature is copied
 into another project, point the import at its local `ticketing_mobile.dart`.
 
+`EventsScreen` locks the ticketing flow to upright portrait until the route
+is disposed. By default, exit restores system rotation. If the host restricts
+rotation, pass its policy in `restoreOrientations` (for example,
+`restoreOrientations: const [DeviceOrientation.portraitUp]`).
+
 - Each booking request awaits the callback, including history, edits, payment
   and cancellations. A raw token or a value already prefixed with `Bearer`
   produces one `Authorization: Bearer <token>` header.
@@ -65,6 +70,14 @@ and matching assets. Without a pin, the app falls back to the built-in 2D
 map. For `untrusted-release`, check the build pin, release number, expiry
 and device clock. For `integrity`, verify the deployed files and manifest
 belong to the same release.
+
+When the seat response supplies a viewerBundle profile, Flutter fetches
+one GET /viewer/v1/bundles/{profile}.bin in parallel with the full map.
+This includes the signed manifest, the 2D shell, and the scene files for
+that profile. A switchable map gets both modes in one response. The session
+shares the verified files in memory until its WebView closes. A failed
+bundle falls back to the built-in map. Servers without the field retain
+the signed per-file protocol.
 
 ## Live 3D in an Android host
 

@@ -172,7 +172,16 @@ class DynamicVenueState extends State<DynamicVenue> {
   @override
   void initState() {
     super.initState();
+    _prepareAssets();
     _armTimeout();
+  }
+
+  void _prepareAssets() {
+    if (!_supported || widget.map.viewerBundle == null) return;
+    final assets = _assets = ViewerAssets(Config.baseUrl, widget.map.viewerUrl!,
+        bundle: widget.map.viewerBundle);
+    // Start alongside the seats request and native WebView creation.
+    assets.preload();
   }
 
   void _armTimeout() {
@@ -237,10 +246,12 @@ class DynamicVenueState extends State<DynamicVenue> {
   @override
   void didUpdateWidget(DynamicVenue oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.map.viewerUrl != widget.map.viewerUrl ||
+    if (oldWidget.map.viewerBundle != widget.map.viewerBundle ||
+        oldWidget.map.viewerUrl != widget.map.viewerUrl ||
         oldWidget.map.viewerVersion != widget.map.viewerVersion) {
       _detach();
       _failed = false;
+      _prepareAssets();
       _armTimeout();
       return;
     }
@@ -260,8 +271,9 @@ class DynamicVenueState extends State<DynamicVenue> {
   void _connect(int id, int instance) {
     if (!mounted || _instance != instance || _failed) return;
     final channel = _channel = MethodChannel('dynamic-venue/$id');
-    final assets =
-        _assets = ViewerAssets(Config.baseUrl, widget.map.viewerUrl!);
+    final assets = _assets ??= ViewerAssets(
+        Config.baseUrl, widget.map.viewerUrl!,
+        bundle: widget.map.viewerBundle);
     channel.setMethodCallHandler((call) async {
       if (!mounted || _channel != channel || _instance != instance) return null;
       final raw = call.arguments;
@@ -299,10 +311,6 @@ class DynamicVenueState extends State<DynamicVenue> {
               setState(() => _screenFrame = values.isEmpty
                   ? null
                   : values.cast<int>().map((n) => n / 100000).toList());
-            }
-          case 'playStadiumVideo':
-            if (_rendered && ModalRoute.of(context)?.isCurrent == true) {
-              unawaited(_openStadiumVideo());
             }
           case 'toggleSeat':
             if (_rendered && ModalRoute.of(context)?.isCurrent == true) {
@@ -377,41 +385,10 @@ class DynamicVenueState extends State<DynamicVenue> {
         maxHeight: 360,
         child: Transform(
             transform: matrix,
-            child: YouTubePlayer(videoId: id, key: ValueKey(id), loop: true)),
+            child: YouTubePlayer(
+                videoId: id, key: ValueKey(id), stadiumScreen: true)),
       ));
     });
-  }
-
-  // Never accept a URL from the WebView. Only play the current layout's saved ID.
-  Future<void> _openStadiumVideo() async {
-    for (final t in widget.map.tables) {
-      final media = t.viewerData?['stadiumMedia'];
-      if (media is! Map) continue;
-      final id = media['youtubeId'];
-      if (id is! String || !RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(id)) return;
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => Dialog(
-          insetPadding: const EdgeInsets.symmetric(horizontal: 12),
-          backgroundColor: Colors.black,
-          clipBehavior: Clip.antiAlias,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 720),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Align(
-                  alignment: Alignment.centerRight,
-                  child: CloseButton(
-                      color: Colors.white,
-                      onPressed: () => Navigator.pop(ctx))),
-              Flexible(
-                  child: AspectRatio(
-                      aspectRatio: 16 / 9, child: YouTubePlayer(videoId: id))),
-            ]),
-          ),
-        ),
-      );
-      return;
-    }
   }
 
   Future<void> _invoke(String method, [String? data]) async {

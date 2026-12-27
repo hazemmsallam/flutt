@@ -300,6 +300,49 @@ void main() {
   });
 
   testWidgets(
+      'ticketing stays portrait through navigation and restores the host on exit',
+      (t) async {
+    final messenger = t.binding.defaultBinaryMessenger;
+    final requests = <List<String>>[];
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemChrome.setPreferredOrientations') {
+        requests.add(List<String>.from(call.arguments as List));
+      }
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+    final api = FakeApi();
+    addTearDown(api.close);
+    final navigator = GlobalKey<NavigatorState>();
+    await t.pumpWidget(
+        MaterialApp(navigatorKey: navigator, home: const Scaffold()));
+    for (final host in [
+      const <DeviceOrientation>[],
+      const [DeviceOrientation.landscapeLeft],
+    ]) {
+      requests.clear();
+      navigator.currentState!.push(MaterialPageRoute<void>(
+          builder: (_) => EventsScreen(api: api, restoreOrientations: host)));
+      await t.pumpAndSettle();
+      await press(t, find.text('Live'));
+      expect(find.byType(EventDetailScreen), findsOneWidget);
+      navigator.currentState!.pop();
+      await t.pumpAndSettle();
+      expect(requests, [
+        ['DeviceOrientation.portraitUp']
+      ]);
+      navigator.currentState!.pop();
+      await t.pumpAndSettle();
+      expect(requests, [
+        ['DeviceOrientation.portraitUp'],
+        host.map((value) => value.toString()).toList(),
+      ]);
+    }
+  });
+
+  testWidgets(
       'an ended published event keeps its details without offering tickets or a pending hold',
       (t) async {
     final api = FakeApi()

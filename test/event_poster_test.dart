@@ -7,11 +7,28 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ticketing_mobile/src/api/api_client.dart';
+import 'package:ticketing_mobile/src/config.dart';
 import 'package:ticketing_mobile/src/models/event_summary.dart';
 import 'package:ticketing_mobile/src/screens/event_detail_screen.dart';
 import 'package:ticketing_mobile/src/screens/events_screen.dart';
 
 void main() {
+  test('external posters retain the original origin, path and signed query', () {
+    const url = 'https://cdn.example.org/uploads/p%2F1.webp?sig=A%2BB%3D&v=2';
+    expect(resolveEventImage(' $url '), url);
+    expect(resolveEventImage('//example.org/p.jpg'),
+        '${Uri.parse(Config.baseUrl).scheme}://example.org/p.jpg');
+  });
+
+  test('relative and loopback uploads follow the API used by the phone', () {
+    const path = '/uploads/poster.jpg?size=full';
+    final expected = Uri.parse(Config.baseUrl).resolve(path).toString();
+    for (final host in ['', 'localhost', '127.0.0.1', '[::1]', '10.0.2.2']) {
+      expect(resolveEventImage(host.isEmpty ? path : 'http://$host:8082$path'),
+          expected);
+    }
+  });
+
   for (final sample in [
     (
       data: <String, dynamic>{'imageUrl': '/portrait.jpg'},
