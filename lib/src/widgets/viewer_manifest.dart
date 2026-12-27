@@ -5,14 +5,17 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:cryptography/cryptography.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../config.dart';
+
 /// Trust anchors are part of the app build. A response can select a pinned
 /// public key by its fingerprint, but can never provide a new public key.
 class ViewerTrust {
   const ViewerTrust({
-    this.current = const String.fromEnvironment('VIEWER_PUBLIC_KEY'),
+    this.current = const String.fromEnvironment('VIEWER_PUBLIC_KEY',
+        defaultValue: Config.viewerPublicKey),
     this.next = const String.fromEnvironment('VIEWER_NEXT_PUBLIC_KEY'),
-    this.minimumVersion =
-        const int.fromEnvironment('VIEWER_MIN_VERSION', defaultValue: 1),
+    this.minimumVersion = const int.fromEnvironment('VIEWER_MIN_VERSION',
+        defaultValue: Config.viewerMinVersion),
   });
 
   final String current, next;

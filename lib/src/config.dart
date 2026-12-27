@@ -7,6 +7,12 @@ class Config {
   Config._();
   static const liveTest = bool.fromEnvironment('LIVE_TEST_PAYMENT');
 
+  /// Manual viewer settings for an Android host or a local build.
+  /// Paste the release owner's base64 Ed25519 public key and minimum version.
+  /// Keep local values out of Git. Build defines override these defaults.
+  static const String viewerPublicKey = '';
+  static const int viewerMinVersion = 1;
+
   /// Base URL of the event-ticketing API.
   ///
   /// Android USB: adb reverse tcp:8082 tcp:8082

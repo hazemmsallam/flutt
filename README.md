@@ -37,9 +37,15 @@ into another project, point the import at its local `ticketing_mobile.dart`.
 
 ## Signed viewer setup for Android
 
-For the standalone app and the host app, get the public settings JSON from
-the release owner through a trusted channel. Keep it outside source control.
-Pass it when building the app that runs Flutter.
+For manual setup, open [Config](lib/src/config.dart) in the app that runs
+Flutter. Set `viewerPublicKey` to the base64 public key from the release
+owner and `viewerMinVersion` to the minimum release number. For a remote
+API, set the `baseUrl` default to its HTTPS origin. Keep these local edits
+out of Git. Run `flutter pub get`, then stop and restart with `flutter run`.
+No change to `Config.init` is required.
+
+Build defines take precedence over manual values. To use a public settings
+file instead, obtain it through a trusted channel and keep it outside Git.
 
 ```sh
 flutter pub get
