@@ -49,7 +49,7 @@ class ViewerAssets {
   }
 
   static bool supports(SeatMap map, String baseUrl) =>
-      map.seatMap3d &&
+      (map.seatMap3d || map.viewerConfig != null) &&
       map.viewerVersion == 1 &&
       _entry.hasMatch(map.viewerUrl ?? '') &&
       _trusted(baseUrl);

@@ -205,6 +205,13 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
       _held.length != _selected.length ||
       !_held.containsAll(_selected);
 
+  bool _serverPlan(SeatMap map) =>
+      map.viewerConfig != null &&
+      DynamicVenue.supports(map) &&
+      (map.hasIndividualSeats ||
+          map.offers.isNotEmpty ||
+          map.sections.any((s) => s.isGeneralAdmission && s.hasBoundary));
+
   // A terrace has geometry but no individual seat IDs.
   bool _liveTerraces(SeatMap map) {
     if (map.seats.isNotEmpty || !DynamicVenue.supports(map)) return false;
@@ -223,6 +230,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
 
   String _presentation(SeatMap map) {
     if (!map.complete) return 'waiting for seats';
+    if (_serverPlan(map)) return 'server ${map.viewerConfig!['defaultMode']}';
     if (map.seats.isEmpty && map.offers.isEmpty) {
       return _liveTerraces(map) ? 'live 3D terraces' : '2D sections';
     }
@@ -871,7 +879,10 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
   /// Prices are here, the chairs are not. The 3D viewer starts meanwhile.
   bool get _waiting =>
       !_map.complete &&
-      (_map.hasIndividualSeats || _hasTables || _map.seatMap3d);
+      (_map.hasIndividualSeats ||
+          _hasTables ||
+          _map.seatMap3d ||
+          _serverPlan(_map));
 
   Widget _waitingForSeats() => Center(
         child: _seatsFailed
@@ -915,7 +926,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
                 admissionStock: _admissionStock,
                 onSeat: _toggle,
               );
-    if (!_map.seatMap3d) return plan;
+    if (!_map.seatMap3d && !_serverPlan(_map)) return plan;
 
     // Older servers supply a 3D layout without a dynamic viewer protocol.
     if (_map.viewerUrl == null && _map.viewerVersion == null) {
@@ -946,6 +957,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
       onTableTap: _toggleTable,
       onSectionTap: _chooseAdmission,
       gaQuantities: Map.of(_ga),
+      admissionStock: _admissionStock,
       fallback: plan,
     );
   }
@@ -959,7 +971,11 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
     final preview = _booking == null;
     final counts = _counts;
     final hasSeats = _map.hasIndividualSeats;
-    final zoomable = _waiting || _hasTables || hasSeats || _liveTerraces(_map);
+    final zoomable = _waiting ||
+        _hasTables ||
+        hasSeats ||
+        _liveTerraces(_map) ||
+        _serverPlan(_map);
     return PopScope(
       // Navigation leaves a pending hold intact until explicit cancellation or expiry.
       canPop: !_full && !_busy,

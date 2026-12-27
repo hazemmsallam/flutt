@@ -21,6 +21,8 @@ class SeatMap {
     this.seatMap3d = false,
     this.viewerUrl,
     this.viewerVersion,
+    this.viewerConfig,
+    this.isStadium = false,
     this.venueStyle = 'GOLD-GOLD',
     required this.totalSeats,
     required this.availableCount,
@@ -42,8 +44,27 @@ class SeatMap {
   final double layoutHeight;
   final int? maxTicketsPerBooking;
   final bool seatMap3d;
+  final bool isStadium;
   final String? viewerUrl;
   final int? viewerVersion;
+  final Map<String, dynamic>? viewerConfig;
+
+  // Only forward known modes. Old servers omit this and keep the legacy path.
+  static Map<String, dynamic>? _viewerConfig(Map<String, dynamic> json) {
+    final raw = json['viewerConfig'];
+    if (raw is! Map) return null;
+    final modes = raw['modes'];
+    final initial = json['seatMap3d'] == true ? '3D' : '2D';
+    if (raw['defaultMode'] != initial ||
+        modes is! List ||
+        !modes.contains(initial) ||
+        modes.length > 2 ||
+        modes.any((mode) => mode != '2D' && mode != '3D')) {
+      return null;
+    }
+    return {'defaultMode': initial, 'modes': modes.toSet().toList()};
+  }
+
   final String venueStyle;
   final int totalSeats;
   final int availableCount;
@@ -150,6 +171,8 @@ class SeatMap {
         eventId: j['eventId'] as int,
         seatMap3d: j['seatMap3d'] == true,
         viewerUrl: j['viewerUrl'] is String ? j['viewerUrl'] as String : null,
+        viewerConfig: _viewerConfig(j),
+        isStadium: j['hallType'] == 'STADIUM',
         viewerVersion:
             j['viewerVersion'] is int ? j['viewerVersion'] as int : null,
         venueStyle: j['venueStyle'] as String? ?? 'GOLD-GOLD',

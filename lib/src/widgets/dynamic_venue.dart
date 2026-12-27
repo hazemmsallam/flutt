@@ -21,6 +21,7 @@ class VenueSession {
 
   String update(SeatMap map, Set<int> selected, Set<int> held,
       {Map<int, int>? gaQuantities,
+      Map<int, int>? admissionStock,
       Set<int> selectedTables = const {},
       Set<int> heldTables = const {}}) {
     final geometry = identical(_map, map) ? _geometry! : venueTourJson(map);
@@ -54,6 +55,13 @@ class VenueSession {
     final state = jsonEncode({
       'type': changed ? 'layout' : 'state',
       if (admissions.isNotEmpty) 'admissions': admissions,
+      if (admissionStock != null && admissions.isNotEmpty)
+        'unavailableAdmissions': [
+          for (final s in map.sections)
+            if (s.isGeneralAdmission &&
+                (admissionStock[s.id] ?? s.available) <= 0)
+              'section:${s.id}'
+        ],
       if (map.offers.isNotEmpty) ...{
         'selectedTableIds': selectedTables.toList(),
         'availableTableIds': freeTables.toList(),
@@ -125,6 +133,7 @@ class DynamicVenue extends StatefulWidget {
       this.heldTables = const {},
       this.onTableTap,
       this.gaQuantities = const {},
+      this.admissionStock,
       this.onSectionTap,
       required this.fallback});
   final SeatMap map;
@@ -133,6 +142,7 @@ class DynamicVenue extends StatefulWidget {
   final Set<int> selectedTables, heldTables;
   final ValueChanged<int>? onTableTap;
   final Map<int, int> gaQuantities;
+  final Map<int, int>? admissionStock;
   final ValueChanged<VenueSection>? onSectionTap;
   final Widget fallback;
 
@@ -176,7 +186,7 @@ class DynamicVenueState extends State<DynamicVenue> {
       final reason = kIsWeb || defaultTargetPlatform != TargetPlatform.android
           ? 'unsupported platform'
           : 'unsupported viewer configuration';
-      DiagnosticsLog.event('Live 3D fallback to 2D: $reason');
+      DiagnosticsLog.event('Server viewer fallback to native 2D: $reason');
     }
   }
 
@@ -204,7 +214,8 @@ class DynamicVenueState extends State<DynamicVenue> {
       (_, _, false) => 'waiting-rendered',
       _ => 'rendered',
     };
-    DiagnosticsLog.event('Live 3D $outcome event=${widget.map.eventId} '
+    final display = widget.map.seatMap3d ? '3D' : '2D';
+    DiagnosticsLog.event('Live $display $outcome event=${widget.map.eventId} '
         'stage=$stage startupMs=${_startup?.elapsedMilliseconds} '
         'networkBytes=${_assets?.networkBytes ?? 0} '
         '${_assets?.debugSummary ?? 'files=not-started'}');
@@ -237,6 +248,7 @@ class DynamicVenueState extends State<DynamicVenue> {
     if (_ready &&
         (oldWidget.map != widget.map ||
             !mapEquals(_sentAdmissions, _admissions) ||
+            !mapEquals(oldWidget.admissionStock, widget.admissionStock) ||
             !setEquals(oldWidget.selectedTables, widget.selectedTables) ||
             !setEquals(oldWidget.heldTables, widget.heldTables) ||
             !setEquals(oldWidget.selected, widget.selected) ||
@@ -425,6 +437,7 @@ class DynamicVenueState extends State<DynamicVenue> {
         'send',
         _session.update(widget.map, widget.selected, widget.held,
             gaQuantities: admissions,
+            admissionStock: widget.admissionStock,
             selectedTables: widget.selectedTables,
             heldTables: widget.heldTables)));
   }
@@ -464,13 +477,15 @@ class DynamicVenueState extends State<DynamicVenue> {
         Offstage(
             offstage: frame.every((v) => v == 0), child: _screenPlayer(frame)),
       if (!_rendered)
-        const ColoredBox(
-            color: Color(0xff151421),
+        ColoredBox(
+            color: const Color(0xff151421),
             child: Center(
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
-              CircularProgressIndicator(),
-              SizedBox(height: 14),
-              Text('Loading the 3D hall…')
+              const CircularProgressIndicator(),
+              const SizedBox(height: 14),
+              Text(widget.map.seatMap3d
+                  ? 'Loading the 3D hall…'
+                  : 'Loading the seat map…')
             ]))),
     ]);
   }

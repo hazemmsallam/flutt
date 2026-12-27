@@ -56,6 +56,38 @@ SeatMap hall(
     });
 
 void main() {
+  test('remote 2D requires an explicit v1 plan and forwards only known modes',
+      () {
+    SeatMap plan(List<String> modes) => SeatMap.fromJson({
+          'eventId': 2,
+          'viewerUrl': entry,
+          'viewerVersion': 1,
+          'seatMap3d': false,
+          'seats': [],
+          'layoutObjects': [],
+          'viewerConfig': {
+            'defaultMode': '2D',
+            'modes': modes,
+            'extra': 'discard'
+          }
+        });
+    for (final modes in [
+      ['2D'],
+      ['2D', '3D']
+    ]) {
+      final map = plan(modes);
+      expect(ViewerAssets.supports(map, local), isTrue);
+      expect(ViewerAssets.supports(map, 'http://example.com'), isFalse);
+      final session = VenueSession();
+      final first = jsonDecode(session.update(map, {}, {}));
+      expect(first['layout']['viewerConfig'],
+          {'defaultMode': '2D', 'modes': modes});
+      expect(jsonDecode(session.update(map, {}, {}))['type'], 'state');
+    }
+    expect(ViewerAssets.supports(plan(['3D']), local), isFalse);
+    expect(ViewerAssets.supports(plan(['2D', 'other']), local), isFalse);
+  });
+
   test('disabled, legacy and unknown protocols stay on the bundled map', () {
     expect(ViewerAssets.supports(hall(), local), isTrue);
     expect(ViewerAssets.supports(hall(), 'https://events.example'), isTrue);
@@ -286,6 +318,17 @@ void main() {
     final seated = hall()..sections.removeWhere((s) => s.isGeneralAdmission);
     expect(jsonDecode(session.update(seated, {}, {}, gaQuantities: {3: 1})),
         isNot(contains('admissions')));
+  });
+
+  test('admission availability refreshes without rebuilding the map', () {
+    final session = VenueSession();
+    final map = hall();
+    dynamic update(int stock) => jsonDecode(session.update(map, {}, {},
+        gaQuantities: {}, admissionStock: {3: stock, 1: 0}));
+    expect(update(0)['unavailableAdmissions'], ['section:3']);
+    final refreshed = update(2);
+    expect(refreshed['type'], 'state');
+    expect(refreshed['unavailableAdmissions'], isEmpty);
   });
 
   test('viewer requests can only identify a current GA section', () {
