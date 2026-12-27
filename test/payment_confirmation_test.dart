@@ -15,7 +15,7 @@ void main() {
 
   testWidgets('ticket prints the ID and encodes the exact external barcode',
       (tester) async {
-    final payload = '0004 A-b/9'.padRight(47, 'x') + ' ';
+    final payload = '${'0004 A-b/9'.padRight(47, 'x')} ';
     final booking = Booking.fromJson({
       'id': 72,
       'eventName': 'Live Concert',

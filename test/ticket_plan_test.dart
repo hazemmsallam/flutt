@@ -7,6 +7,7 @@ import 'package:ticketing_mobile/src/api/api_client.dart';
 import 'package:ticketing_mobile/src/models/event_summary.dart';
 import 'package:ticketing_mobile/src/models/event_detail.dart';
 import 'package:ticketing_mobile/src/models/seat_map.dart';
+import 'package:ticketing_mobile/src/screens/booking_screen.dart';
 import 'package:ticketing_mobile/src/screens/event_detail_screen.dart';
 import 'package:ticketing_mobile/src/screens/events_screen.dart';
 import 'package:ticketing_mobile/src/screens/payment_methods_screen.dart';
@@ -21,6 +22,8 @@ class FakeApi extends ApiClient {
   bool threeD = false;
   int? viewerVersion;
   bool sameNames = false;
+  String? vipMode = 'SEATED';
+  int? vipPrice = 120;
   int limit = 12;
   int gaStock = 20;
   int get gaUnitTotal => 100;
@@ -28,6 +31,7 @@ class FakeApi extends ApiClient {
   Map<int, int> seated = {}, ga = {};
   List<int> ids = [];
   int activeEventId = 1;
+  DateTime? listedEndAt, detailEndAt;
   String status = 'PENDING_PAYMENT';
   DateTime deadline = DateTime.now().add(const Duration(minutes: 7));
 
@@ -37,6 +41,7 @@ class FakeApi extends ApiClient {
           'id': 1,
           'name': 'Live',
           'hallName': 'Hall',
+          'endAt': listedEndAt?.toIso8601String(),
           'status': 'PUBLISHED'
         }),
       ];
@@ -111,10 +116,11 @@ class FakeApi extends ApiClient {
   }
 
   @override
-  Future<EventDetail> eventDetail(int id) async =>
-      EventDetail(description: 'Live music', pricing: []);
+  Future<EventDetail> eventDetail(int id) async => EventDetail.fromJson(
+      {'description': 'Live music', 'endAt': detailEndAt?.toIso8601String()});
   @override
-  Future<SeatMap> seatMap(int id) async => SeatMap.fromJson({
+  Future<SeatMap> seatMap(int id, {bool seats = true}) async =>
+      SeatMap.fromJson({
         'maxTicketsPerBooking': limit,
         'seatMap3d': threeD,
         if (viewerVersion != null) ...{
@@ -137,19 +143,23 @@ class FakeApi extends ApiClient {
         'layoutWidth': 400,
         'layoutHeight': 300,
         'sections': [
-          for (var i = 1; i <= 5; i++)
+          for (var i = vipMode == null ? 2 : 1; i <= 5; i++)
             {
               'id': i,
               'name': sameNames && i < 3
                   ? 'VIP'
                   : ['VIP', 'Class A', 'Class B', 'GA1', 'GA2'][i - 1],
-              'price': i == 1 ? 120 : 100,
+              'price': i == 1 ? vipPrice : 100,
               'available': i == 3 || i == 1 && taken
                   ? 0
                   : i > 3
                       ? gaStock - (ga[i] ?? 0)
                       : 2,
-              'bookingMode': i > 3 ? 'GENERAL_ADMISSION' : 'SEATED',
+              'bookingMode': i == 1
+                  ? vipMode
+                  : i > 3
+                      ? 'GENERAL_ADMISSION'
+                      : 'SEATED',
               'serviceFeePerTicket': 0,
             }
         ],
@@ -188,7 +198,8 @@ class TerraceApi extends FakeApi {
   String mode = 'TERRACE';
 
   @override
-  Future<SeatMap> seatMap(int id) async => SeatMap.fromJson({
+  Future<SeatMap> seatMap(int id, {bool seats = true}) async =>
+      SeatMap.fromJson({
         'eventId': id,
         'seatMap3d': threeD,
         'viewerVersion': viewerVersion,
@@ -275,6 +286,105 @@ void main() {
           .onPressed !=
       null;
 
+  test('sales close at the instant of endAt, allowing missing legacy values',
+      () {
+    final cutoff = DateTime.utc(2026, 7, 20, 18);
+    final event =
+        EventSummary.fromJson({'id': 1, 'endAt': '2026-07-20T21:00:00+03:00'});
+    expect(
+        eventHasEnded(
+            event.endAt, cutoff.subtract(const Duration(microseconds: 1))),
+        isFalse);
+    expect(eventHasEnded(event.endAt, cutoff), isTrue);
+    expect(eventHasEnded(null, cutoff), isFalse);
+  });
+
+  testWidgets(
+      'an ended published event keeps its details without offering tickets or a pending hold',
+      (t) async {
+    final api = FakeApi()
+      ..listedEndAt = DateTime.utc(2020)
+      ..ids = [1];
+    await t.pumpWidget(MaterialApp(home: EventsScreen(api: api)));
+    await t.pumpAndSettle();
+    expect(find.text('Ended'), findsOneWidget);
+    expect(find.text('Pending reservation'), findsNothing);
+    await press(t, find.text('Live'));
+    expect(find.textContaining('Ticket sales are closed'), findsOneWidget);
+    expect(find.text('Live music'), findsOneWidget);
+    expect(find.text('Seating Plan Layout'), findsNothing);
+    expect(find.textContaining('Resume booking'), findsNothing);
+    expect(api.creates + api.updates, 0);
+  });
+
+  testWidgets(
+      'endAt on the detail response closes pricing with a legacy listing',
+      (t) async {
+    final api = FakeApi()..detailEndAt = DateTime.utc(2020);
+    await start(t, api);
+    expect(find.textContaining('Ticket sales are closed'), findsOneWidget);
+    expect(find.byTooltip('Add VIP'), findsNothing);
+    expect(find.text('Seating Plan Layout'), findsNothing);
+  });
+
+  testWidgets(
+      'a current hold cannot continue from the map or pay after the event ends',
+      (t) async {
+    final api = FakeApi()..ids = [1];
+    final event =
+        EventSummary.fromJson({'id': 1, 'endAt': '2020-01-01T00:00:00Z'});
+    final booking = api.result();
+    expect(booking.hasActiveHold, isTrue);
+    await t.pumpWidget(MaterialApp(
+        home: SeatMapScreen(
+      event: event,
+      api: api,
+      initialMap: await api.seatMap(1),
+      booking: booking,
+      quantities: const {},
+    )));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Ticket sales are closed'), findsOneWidget);
+    expect(find.text('Continue'), findsNothing);
+    expect(find.byType(HallPlan), findsNothing);
+    await t.pumpWidget(MaterialApp(
+        home: PaymentMethodsScreen(booking: booking, eventEndAt: event.endAt)));
+    expect(find.textContaining('Ticket sales are closed'), findsOneWidget);
+    expect(find.text('Credit Card'), findsNothing);
+    expect(api.creates + api.updates, 0);
+  });
+
+  testWidgets('My Tickets blocks ended holds but retains issued tickets',
+      (t) async {
+    final data = {
+      'id': 42,
+      'eventEndAt': '2020-01-01T00:00:00Z',
+      'expiresAt':
+          DateTime.now().add(const Duration(minutes: 5)).toIso8601String(),
+      'quantity': 1,
+      'status': 'PENDING_PAYMENT',
+    };
+    final pending = Booking.fromJson(data);
+    expect(pending.hasActiveHold, isFalse);
+    await t.pumpWidget(
+        MaterialApp(home: BookingScreen(bookingId: 42, initial: pending)));
+    expect(find.textContaining('Ticket sales are closed'), findsOneWidget);
+    expect(find.text('Proceed to Payment'), findsNothing);
+    await t
+        .pumpWidget(MaterialApp(home: PaymentMethodsScreen(booking: pending)));
+    expect(find.text('Credit Card'), findsNothing);
+    final confirmed = Booking.fromJson({
+      ...data,
+      'status': 'CONFIRMED',
+      'tickets': [
+        {'ticketNumber': 'TK-42-1', 'sectionName': 'GA'}
+      ]
+    });
+    await t.pumpWidget(
+        MaterialApp(home: BookingScreen(bookingId: 42, initial: confirmed)));
+    expect(find.text('#TK-42-1'), findsOneWidget);
+  });
+
   testWidgets(
       '2D preview keeps pricing quantities and creates the edited GA hold once',
       (t) async {
@@ -308,7 +418,39 @@ void main() {
         .booking;
     expect(booking.generalAdmission.single.sectionId, 4);
     expect(booking.generalAdmission.single.quantity, 2);
+    expect(find.text('GA1 × 2'), findsOneWidget);
+    expect(find.text('Total • 52.00 JOD'), findsOneWidget);
   });
+
+  for (final (status, minutesLeft, enabled) in [
+    ('PENDING_PAYMENT', 5, true),
+    ('PENDING', 5, true),
+    ('CANCELLED', 5, false),
+    ('CONFIRMED', 5, false),
+    ('EXPIRED', 5, false),
+    ('PENDING', -1, false),
+    ('PENDING', null, false),
+  ]) {
+    testWidgets(
+        'payment requires an active hold ($status, $minutesLeft minutes left)',
+        (t) async {
+      final booking = Booking.fromJson({
+        'id': 42,
+        'status': status,
+        'quantity': 1,
+        'totalAmount': 120,
+        if (minutesLeft != null)
+          'expiresAt': DateTime.now()
+              .add(Duration(minutes: minutesLeft))
+              .toIso8601String(),
+      });
+      await t.pumpWidget(
+          MaterialApp(home: PaymentMethodsScreen(booking: booking)));
+      final option = find.ancestor(
+          of: find.text('Credit Card'), matching: find.byType(InkWell));
+      expect(t.widget<InkWell>(option).onTap != null, enabled);
+    });
+  }
 
   for (final remove in [true, false]) {
     testWidgets(
@@ -528,6 +670,33 @@ void main() {
     expect(find.text('Sold Out'), findsNWidgets(2));
     expect(api.creates, 0);
   });
+
+  for (final change in ['missing', 'unpriced', 'general admission']) {
+    testWidgets(
+        'refresh keeps only the held seat when its section becomes $change',
+        (t) async {
+      final api = FakeApi();
+      await start(t, api);
+      await press(t, find.byTooltip('Add VIP'));
+      await press(t, find.text('Continue'));
+      await press(t, find.byTooltip('Choose by seat number'));
+      await press(t, find.widgetWithText(ListTile, 'S1'));
+      HallPlan plan() => t.widget<HallPlan>(find.byType(HallPlan));
+      expect(plan().selected, {1, 2});
+      if (change == 'missing') api.vipMode = null;
+      if (change == 'unpriced') api.vipPrice = null;
+      if (change == 'general admission') api.vipMode = 'GENERAL_ADMISSION';
+      await t.pump(const Duration(seconds: 8));
+      await t.pumpAndSettle();
+      expect(plan().selected, {1});
+      expect(find.text('Availability changed. Check your selection.'),
+          findsOneWidget);
+      await press(t, find.text('Continue'));
+      expect(api.updates, 0);
+      expect(find.text('Seats · S0'), findsOneWidget);
+      expect(find.text('Total • 120.00 JOD'), findsOneWidget);
+    });
+  }
 
   testWidgets('per-class totals, sold out, map totals and replacement',
       (t) async {

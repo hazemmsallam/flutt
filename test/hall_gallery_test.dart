@@ -41,7 +41,7 @@ class _PhotoApi extends ApiClient {
   }
 
   @override
-  Future<SeatMap> seatMap(int eventId) async =>
+  Future<SeatMap> seatMap(int eventId, {bool seats = true}) async =>
       SeatMap.fromJson({'eventId': eventId, 'maxTicketsPerBooking': 5});
 }
 
