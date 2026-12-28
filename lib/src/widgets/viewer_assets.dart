@@ -1,19 +1,20 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show compute, kDebugMode;
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:http/http.dart' as http;
 
 import '../models/seat_map.dart';
-import 'viewer_manifest.dart';
+import '../viewer/viewer_bundle.dart';
+import '../viewer/viewer_transport.dart';
+import '../viewer/viewer_manifest.dart';
 
 /// Only presentation files from the configured API origin. No customer headers,
 /// redirects, persistent cookies or booking endpoints in the WebView.
 class ViewerAssets {
   ViewerAssets(this.baseUrl, this.entry,
       {http.Client? client, this.trust = const ViewerTrust(), this.bundle})
-      : _client = client ?? http.Client();
+      : _transport = ViewerTransport(client ?? http.Client());
 
   final String baseUrl, entry;
   final String? bundle;
@@ -22,7 +23,7 @@ class ViewerAssets {
   Future<Map<String, Uint8List>?>? _pack;
   int _requests = 0;
   bool _closed = false;
-  final http.Client _client;
+  final ViewerTransport _transport;
   final ViewerTrust trust;
   Future<ViewerManifest?>? _release;
   static const manifestPath = '/viewer/v1/manifest.json';
@@ -45,28 +46,8 @@ class ViewerAssets {
           .timeout(const Duration(seconds: 12));
       if (raw == null || _closed) return null;
       if (kDebugMode) _networkBytes += raw.length;
-      final header = ByteData.sublistView(raw);
-      if (raw.length < 10 || header.getUint32(0) != 0x54564231) {
-        throw const FormatException('bundle header');
-      }
-      final size = header.getUint32(4);
-      final count = header.getUint16(8);
-      if (size < 1 ||
-          size > 65536 ||
-          size + 10 > raw.length ||
-          count < 3 ||
-          count > 64) {
-        throw const FormatException('bundle size');
-      }
-      final manifest =
-          await trust.verify(Uint8List.sublistView(raw, 10, 10 + size));
-      if (_closed) return null;
-      // Hash large scenes off the UI thread. Publish nothing until the entire
-      // pack passes verification, including textures that load after first paint.
-      final args = (raw, manifest);
-      return raw.length > 256 * 1024
-          ? await compute(_unpack, args)
-          : _unpack(args);
+      final files = await ViewerBundle.decode(raw, trust);
+      return _closed ? null : files;
     } on TimeoutException {
       _reject('bundle-timeout');
     } on http.ClientException {
@@ -75,41 +56,6 @@ class ViewerAssets {
       _reject('untrusted-bundle');
     }
     return null;
-  }
-
-  static Map<String, Uint8List> _unpack((Uint8List, ViewerManifest) args) {
-    final (raw, manifest) = args;
-    final header = ByteData.sublistView(raw);
-    final files = <String, Uint8List>{};
-    var offset = 10 + header.getUint32(4);
-    for (var i = 0; i < header.getUint16(8); i++) {
-      final length = header.getUint16(offset);
-      offset += 2;
-      if (length < 1 || length > 256 || offset + length > raw.length) {
-        throw const FormatException('bundle path');
-      }
-      final path =
-          utf8.decode(Uint8List.sublistView(raw, offset, offset + length));
-      offset += length;
-      final size = manifest.sizeOf(path);
-      if (files.containsKey(path) ||
-          size == null ||
-          offset + size > raw.length) {
-        throw const FormatException('bundle item');
-      }
-      final file = Uint8List.sublistView(raw, offset, offset + size);
-      if (!manifest.accepts(path, file)) {
-        throw const FormatException('bundle integrity');
-      }
-      files[path] = file;
-      offset += size;
-    }
-    if (offset != raw.length ||
-        !['index.html', 'viewer.css', 'bridge.js']
-            .every((name) => files.containsKey('/viewer/v1/$name'))) {
-      throw const FormatException('bundle contents');
-    }
-    return files;
   }
 
   Future<ViewerManifest?> _loadRelease() async {
@@ -212,44 +158,14 @@ class ViewerAssets {
     }
   }
 
-  Future<Uint8List?> _fetch(Uri uri, int limit) async {
-    final req = http.Request('GET', uri)..followRedirects = false;
+  Future<Uint8List?> _fetch(Uri uri, int limit) {
     if (kDebugMode) _requests++;
-    final response = await _client.send(req);
-    final mime = response.headers['content-type']?.split(';').first.trim();
-    final allowed = switch (uri.path.split('.').last) {
-      'bin' => mime == 'application/octet-stream',
-      'html' => mime == 'text/html',
-      'js' ||
-      'mjs' =>
-        mime == 'application/javascript' || mime == 'text/javascript',
-      'css' => mime == 'text/css',
-      'png' => mime == 'image/png',
-      'webp' => mime == 'image/webp',
-      'jpg' || 'jpeg' => mime == 'image/jpeg',
-      'json' => mime == 'application/json',
-      _ => false,
-    };
-    if (!allowed ||
-        response.statusCode != 200 ||
-        (response.contentLength ?? 0) > limit) {
-      await response.stream.listen(null).cancel();
-      if (response.statusCode != 200) {
-        return _reject('http-${response.statusCode}');
-      }
-      return _reject(allowed ? 'too-large' : 'unexpected-type');
-    }
-    final buffer = BytesBuilder(copy: false);
-    await for (final data in response.stream) {
-      if (buffer.length + data.length > limit) return _reject('too-large');
-      buffer.add(data);
-    }
-    return buffer.isEmpty ? _reject('empty') : buffer.takeBytes();
+    return _transport.fetch(uri, limit, _reject);
   }
 
   void close() {
     _closed = true;
     _pack = null;
-    _client.close();
+    _transport.close();
   }
 }

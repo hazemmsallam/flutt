@@ -4,22 +4,17 @@ import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
 
 import '../config.dart';
+import 'booking_gateway.dart';
+import 'api_exception.dart';
 import '../models/booking.dart';
 import '../models/event_summary.dart';
 import '../models/event_detail.dart';
 import '../models/seat_map.dart';
 
-/// Error carrying the API's user-facing message (backend returns `{ "message": ... }`).
-class ApiException implements Exception {
-  ApiException(this.statusCode, this.message);
-  final int statusCode;
-  final String message;
-  @override
-  String toString() => message;
-}
+export 'api_exception.dart';
 
 /// Thin wrapper over the event-ticketing REST API.
-class ApiClient {
+class ApiClient implements BookingHistoryGateway, SeatMapGateway {
   ApiClient({http.Client? client}) : _http = client ?? http.Client();
 
   final http.Client _http;
@@ -65,6 +60,7 @@ class ApiClient {
   /// With [seats] false the server leaves the chairs and drawn shapes out. That is
   /// all the prices need, and a stadium's full answer is a hundred times larger.
   /// An older server sends everything anyway, so check [SeatMap.complete].
+  @override
   Future<SeatMap> seatMap(int eventId, {bool seats = true}) async {
     final path = '/api/events/$eventId/seats${seats ? '' : '?seats=false'}';
     final last = _maps[path];
@@ -93,6 +89,7 @@ class ApiClient {
 
   // ---- bookings -----------------------------------------------------------
 
+  @override
   Future<Booking> createBooking(int eventId, List<int> seatIds,
       {Map<int, int> seatedSections = const {},
       List<int> tableIds = const [],
@@ -116,6 +113,7 @@ class ApiClient {
     return Booking.fromJson(_ok(res) as Map<String, dynamic>);
   }
 
+  @override
   Future<Booking> changeItems(
       int id, List<int> seatIds, Map<int, int> generalAdmission,
       {List<int>? tableIds}) async {
@@ -132,12 +130,14 @@ class ApiClient {
     return Booking.fromJson(_ok(res) as Map<String, dynamic>);
   }
 
+  @override
   Future<Booking> getBooking(int id) async {
     final res = await _http.get(_uri('/api/bookings/$id'),
         headers: await _bookingHeaders());
     return Booking.fromJson(_ok(res) as Map<String, dynamic>);
   }
 
+  @override
   Future<List<Booking>> myBookings() async {
     final res = await _http.get(_uri('/api/bookings'),
         headers: await _bookingHeaders());
@@ -157,12 +157,14 @@ class ApiClient {
     return null;
   }
 
+  @override
   Future<PaymentResult> pay(int id) async {
     final res = await _http.post(_uri('/api/bookings/$id/payment'),
         headers: await _bookingHeaders());
     return PaymentResult.fromJson(_ok(res) as Map<String, dynamic>);
   }
 
+  @override
   Future<Booking> cancel(int id) async {
     final res = await _http.delete(_uri('/api/bookings/$id'),
         headers: await _bookingHeaders());

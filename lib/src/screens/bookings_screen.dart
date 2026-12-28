@@ -2,25 +2,28 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
+import '../api/booking_gateway.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../models/booking.dart';
 import '../theme/app_theme.dart';
 import '../widgets/event_countdown_banner.dart';
 import 'booking_screen.dart';
-import 'events_screen.dart';
+import '../widgets/event_poster.dart';
 
 const _cardColor = Color(0xFF262626);
 const _outline = Color(0xFF505050);
 
 class BookingsScreen extends StatefulWidget {
-  const BookingsScreen({super.key});
+  const BookingsScreen({super.key, this.api});
+  final BookingHistoryGateway? api;
 
   @override
   State<BookingsScreen> createState() => _BookingsScreenState();
 }
 
 class _BookingsScreenState extends State<BookingsScreen> {
-  final _api = ApiClient();
+  ApiClient? _owned;
+  late final BookingHistoryGateway _api = widget.api ?? (_owned = ApiClient());
   late Future<List<Booking>> _future;
   String _query = '';
 
@@ -32,7 +35,7 @@ class _BookingsScreenState extends State<BookingsScreen> {
 
   @override
   void dispose() {
-    _api.close();
+    _owned?.close();
     super.dispose();
   }
 
@@ -47,10 +50,20 @@ class _BookingsScreenState extends State<BookingsScreen> {
   }
 
   Future<void> _open(Booking booking) async {
+    final owner = ModalRoute.of(context);
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (_) => BookingScreen(bookingId: booking.id, initial: booking),
+        builder: (_) => BookingScreen(
+            bookingId: booking.id,
+            initial: booking,
+            api: _api,
+            onMyTickets: () {
+              if (mounted) {
+                Navigator.popUntil(
+                    context, (route) => route == owner || route.isFirst);
+              }
+            }),
       ),
     );
     if (mounted) await _reload();

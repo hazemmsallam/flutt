@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
-import '../config.dart';
+import '../widgets/event_poster.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../models/booking.dart';
 import '../models/event_summary.dart';
@@ -14,6 +14,8 @@ import '../widgets/countdown.dart';
 import '../widgets/event_end_timer.dart';
 import 'bookings_screen.dart';
 import 'event_detail_screen.dart';
+
+export '../widgets/event_poster.dart' show EventPoster, resolveEventImage;
 
 class EventsScreen extends StatefulWidget {
   const EventsScreen({
@@ -50,11 +52,23 @@ class _EventsScreenState extends State<EventsScreen> with EventEndTimer {
     }
   }
 
+  Future<void> _openTickets() async {
+    if (!mounted) return;
+    final owner = ModalRoute.of(context);
+    await Navigator.pushAndRemoveUntil<void>(
+      context,
+      MaterialPageRoute(builder: (_) => BookingsScreen(api: _api)),
+      (route) => route == owner || route.isFirst,
+    );
+    if (mounted) await _refreshHold();
+  }
+
   Future<void> _openEvent(EventSummary event) async {
     await Navigator.push<void>(
         context,
         MaterialPageRoute(
-            builder: (_) => EventDetailScreen(event: event, api: _api)));
+            builder: (_) => EventDetailScreen(
+                event: event, api: _api, onMyTickets: _openTickets)));
     if (mounted) await _refreshHold();
   }
 
@@ -140,13 +154,7 @@ class _EventsScreenState extends State<EventsScreen> with EventEndTimer {
                                       fontWeight: FontWeight.w900))),
                           IconButton.filledTonal(
                             tooltip: 'My tickets',
-                            onPressed: () async {
-                              await Navigator.push<void>(
-                                  context,
-                                  MaterialPageRoute(
-                                      builder: (_) => const BookingsScreen()));
-                              if (mounted) await _refreshHold();
-                            },
+                            onPressed: _openTickets,
                             icon:
                                 const Icon(Icons.confirmation_number_outlined),
                           ),
@@ -339,59 +347,6 @@ class _EventCard extends StatelessWidget {
                 )),
           ]),
         ),
-      );
-}
-
-class EventPoster extends StatelessWidget {
-  const EventPoster({super.key, this.imageUrl, this.fit = BoxFit.cover});
-  final BoxFit fit;
-  final String? imageUrl;
-  @override
-  Widget build(BuildContext context) {
-    if (imageUrl?.isNotEmpty == true) {
-      return Image.network(
-        resolveEventImage(imageUrl!),
-        fit: fit,
-        frameBuilder: fit == BoxFit.contain
-            ? (context, child, frame, _) =>
-                frame == null ? const AspectRatio(aspectRatio: 16 / 9) : child
-            : null,
-        errorBuilder: (_, __, ___) => const _PosterFallback(),
-      );
-    }
-    return const _PosterFallback();
-  }
-}
-
-/// Only local uploads need the phone's API origin. Keep CDN signatures intact.
-String resolveEventImage(String stored) {
-  final value = stored.trim();
-  final src = Uri.tryParse(value);
-  final base = Uri.parse(Config.baseUrl);
-  if (src == null) return value;
-  if (!src.hasAuthority) return base.resolveUri(src).toString();
-  if (const {'localhost', '127.0.0.1', '::1', '10.0.2.2'}.contains(src.host) &&
-      src.path.startsWith('/uploads/')) {
-    return base
-        .replace(path: src.path, query: src.hasQuery ? src.query : null)
-        .toString();
-  }
-  return src.hasScheme ? value : base.resolveUri(src).toString();
-}
-
-class _PosterFallback extends StatelessWidget {
-  const _PosterFallback();
-  @override
-  Widget build(BuildContext context) => Container(
-        decoration: const BoxDecoration(
-            gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF5B231A), Color(0xFFAA401A), Color(0xFF241D31)],
-        )),
-        child: const Center(
-            child: Icon(Icons.theater_comedy_outlined,
-                size: 80, color: Color(0x88FFFFFF))),
       );
 }
 

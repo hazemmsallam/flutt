@@ -5,6 +5,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api/api_client.dart';
+import '../booking/hold_coordinator.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../models/booking.dart';
 import '../models/event_detail.dart';
@@ -17,12 +18,14 @@ import '../widgets/event_end_timer.dart';
 import '../widgets/hall_gallery.dart';
 import '../widgets/ticket_plan.dart';
 import '../widgets/table_options.dart';
-import 'events_screen.dart';
+import '../widgets/event_poster.dart';
 import 'seat_map_screen.dart';
 
 class EventDetailScreen extends StatefulWidget {
-  const EventDetailScreen({super.key, required this.event, this.api});
+  const EventDetailScreen(
+      {super.key, required this.event, this.api, this.onMyTickets});
   final ApiClient? api;
+  final VoidCallback? onMyTickets;
   final EventSummary event;
   @override
   State<EventDetailScreen> createState() => _EventDetailScreenState();
@@ -229,20 +232,8 @@ class _EventDetailScreenState extends State<EventDetailScreen>
       } else if (preview) {
         DiagnosticsLog.event('Map preview event=${widget.event.id}');
       } else {
-        booking = await DiagnosticsLog.step(
-            'Reserve by section event=${widget.event.id}',
-            () => _api.createBooking(widget.event.id, const [],
-                tableIds: tableIds,
-                seatedSections: {
-                  for (final s in map.sections)
-                    if (!s.isGeneralAdmission && quantities.containsKey(s.id))
-                      s.id: quantities[s.id]!
-                },
-                generalAdmission: {
-                  for (final s in map.sections)
-                    if (s.isGeneralAdmission && quantities.containsKey(s.id))
-                      s.id: quantities[s.id]!
-                }));
+        booking = await HoldCoordinator(_api)
+            .bySection(widget.event.id, map, quantities, tableIds);
       }
       if (!mounted || _eventEnded) return;
       if (booking != null) {
@@ -256,6 +247,7 @@ class _EventDetailScreenState extends State<EventDetailScreen>
                   event: widget.event,
                   eventEndAt: _endAt,
                   api: _api,
+                  onMyTickets: widget.onMyTickets,
                   initialMap: map,
                   quantities: quantities,
                   initialTableIds: tableIds,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../api/api_client.dart';
+import '../api/booking_gateway.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../models/booking.dart';
 import '../models/event_summary.dart' show eventHasEnded;
@@ -10,12 +11,19 @@ import '../widgets/countdown.dart';
 import '../widgets/event_end_timer.dart';
 import '../widgets/event_countdown_banner.dart';
 import '../theme/app_theme.dart';
-import 'events_screen.dart';
+import '../widgets/event_poster.dart';
 import 'payment_methods_screen.dart';
 import 'payment_confirmation_screen.dart';
 
 class BookingScreen extends StatefulWidget {
-  const BookingScreen({super.key, required this.bookingId, this.initial});
+  const BookingScreen(
+      {super.key,
+      required this.bookingId,
+      this.initial,
+      this.api,
+      this.onMyTickets});
+  final BookingHistoryGateway? api;
+  final VoidCallback? onMyTickets;
   final int bookingId;
   final Booking? initial;
 
@@ -24,7 +32,8 @@ class BookingScreen extends StatefulWidget {
 }
 
 class _BookingScreenState extends State<BookingScreen> with EventEndTimer {
-  final _api = ApiClient();
+  ApiClient? _owned;
+  late final BookingHistoryGateway _api = widget.api ?? (_owned = ApiClient());
   Booking? _booking;
   bool _busy = false;
   bool _loadFailed = false;
@@ -50,7 +59,7 @@ class _BookingScreenState extends State<BookingScreen> with EventEndTimer {
 
   @override
   void dispose() {
-    _api.close();
+    _owned?.close();
     super.dispose();
   }
 
@@ -58,14 +67,16 @@ class _BookingScreenState extends State<BookingScreen> with EventEndTimer {
     if (!booking.hasActiveHold) return;
     final paid = await Navigator.push<Booking>(
       context,
-      MaterialPageRoute(builder: (_) => PaymentMethodsScreen(booking: booking)),
+      MaterialPageRoute(
+          builder: (_) => PaymentMethodsScreen(booking: booking, api: _api)),
     );
     if (!mounted || paid == null) return;
     setState(() => _booking = paid);
     await Navigator.push<void>(
         context,
         MaterialPageRoute(
-          builder: (_) => PaymentConfirmationScreen(booking: paid),
+          builder: (_) => PaymentConfirmationScreen(
+              booking: paid, onMyTickets: widget.onMyTickets),
         ));
   }
 

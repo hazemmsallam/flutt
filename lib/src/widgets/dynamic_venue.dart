@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../config.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../models/seat_map.dart';
+import '../booking/selection_policy.dart';
 import 'venue_tour.dart';
 import 'viewer_assets.dart';
 import 'youtube_video.dart';
@@ -28,10 +29,6 @@ class VenueSession {
     final changed = geometry != _geometry;
     _map = map;
     _geometry = geometry;
-    final priced = {
-      for (final section in map.sections)
-        if (!section.isGeneralAdmission && section.price != null) section.id
-    };
     // A zero keeps the area interactive and clears a previous selection.
     // Omitting the field preserves the original seat-only protocol.
     final admissions = {
@@ -42,13 +39,12 @@ class VenueSession {
     };
     final freeTables = {
       for (final t in map.offers)
-        if (t.selectable || heldTables.contains(t.id)) t.id
+        if (SelectionPolicy.table(t, heldTables)) t.id
     };
     bool seatAvailable(Seat seat) {
       final table = map.tableBySeat[seat.id];
       return table == null
-          ? priced.contains(seat.sectionId) &&
-              (seat.selectable || held.contains(seat.id))
+          ? SelectionPolicy.seat(seat, map, held)
           : freeTables.contains(table.id);
     }
 

@@ -10,7 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../models/booking.dart';
 import '../theme/app_theme.dart';
-import 'events_screen.dart';
+import '../widgets/event_poster.dart';
 
 class AdmissionTicketScreen extends StatefulWidget {
   const AdmissionTicketScreen({

@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../models/booking.dart';
 import '../widgets/admission_ticket_card.dart';
-import 'bookings_screen.dart';
 
 class PaymentConfirmationScreen extends StatelessWidget {
-  const PaymentConfirmationScreen({super.key, required this.booking});
+  const PaymentConfirmationScreen(
+      {super.key, required this.booking, this.onMyTickets});
+
+  final VoidCallback? onMyTickets;
 
   final Booking booking;
 
@@ -48,11 +50,7 @@ class PaymentConfirmationScreen extends StatelessWidget {
                   borderRadius: BorderRadius.circular(8),
                 ),
               ),
-              onPressed: () => Navigator.pushAndRemoveUntil<void>(
-                context,
-                MaterialPageRoute(builder: (_) => const BookingsScreen()),
-                (route) => route.isFirst,
-              ),
+              onPressed: onMyTickets ?? () => Navigator.maybePop(context),
               child: const Text('My Tickets'),
             ),
           ],

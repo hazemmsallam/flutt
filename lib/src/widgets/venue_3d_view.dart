@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 
 import '../models/seat_map.dart';
+import '../booking/selection_policy.dart';
 import '../theme/seat_colors.dart';
 import 'polygon_label.dart';
 
@@ -564,7 +565,7 @@ class _SeatBadges extends CustomPainter {
       if (center == null || !visible.contains(center.screen)) continue;
       final span = seat.w * cam.focal / center.depth / scene.ppm * zoom;
       if (!chosen && span < 12) continue;
-      final active = seat.selectable || scene.heldIds.contains(seat.id);
+      final active = SelectionPolicy.seat(seat, scene.map, scene.heldIds);
       final radius = chosen
           ? (span * .47).clamp(3.2, 20.0)
           : (span * .43).clamp(5.0, 18.0);
@@ -1284,7 +1285,7 @@ class _VenuePainter extends CustomPainter {
     final w = seat.w / ppm;
     final d = seat.h / ppm;
     final selected = selectedIds.contains(seat.id);
-    final free = seat.selectable || heldIds.contains(seat.id);
+    final free = SelectionPolicy.seat(seat, map, heldIds);
     final base = selected
         ? const Color(0xffff7700)
         : !free

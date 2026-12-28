@@ -271,14 +271,15 @@ class _SectionPainter extends CustomPainter {
       canvas.drawPath(
         path,
         Paint()
-          ..color = base.withOpacity(soldOut ? 0.10 : (selected ? 0.42 : 0.26)),
+          ..color =
+              base.withValues(alpha: soldOut ? 0.10 : (selected ? 0.42 : 0.26)),
       );
       canvas.drawPath(
         path,
         Paint()
           ..style = PaintingStyle.stroke
           ..strokeWidth = selected ? 3 : 1.6
-          ..color = soldOut ? base.withOpacity(0.35) : base,
+          ..color = soldOut ? base.withValues(alpha: 0.35) : base,
       );
 
       if (!detailed) _paintLabel(canvas, s, path, soldOut);
@@ -344,7 +345,7 @@ class _SectionPainter extends CustomPainter {
       '$detail$price',
       c.translate(0, 8),
       TextStyle(
-        color: onDark.withOpacity(soldOut ? 0.7 : 0.92),
+        color: onDark.withValues(alpha: soldOut ? 0.7 : 0.92),
         fontSize: math.max(9, 11 * scale),
         fontWeight: FontWeight.w600,
         shadows: const [Shadow(color: Color(0xCC0F1218), blurRadius: 3)],

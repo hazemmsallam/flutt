@@ -4,7 +4,7 @@ import 'package:intl/intl.dart';
 import '../models/event_summary.dart';
 import '../models/seat_map.dart';
 import '../models/section_labels.dart';
-import 'events_screen.dart' show EventPoster;
+import '../widgets/event_poster.dart' show EventPoster;
 
 const _background = Color(0xFF1C1B20);
 const _card = Color(0xFF252525);

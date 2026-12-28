@@ -200,13 +200,11 @@ class SeatMap {
             .toList(),
       );
 
-  VenueSection? sectionById(int? id) {
-    if (id == null) return null;
-    for (final s in sections) {
-      if (s.id == id) return s;
-    }
-    return null;
-  }
+  // All painters perform a lookup per chair. Index once per server snapshot.
+  late final _sectionsById = {
+    for (final section in sections) section.id: section
+  };
+  VenueSection? sectionById(int? id) => _sectionsById[id];
 }
 
 /// A section's booking behaviour — configuration-driven, never inferred from the name.

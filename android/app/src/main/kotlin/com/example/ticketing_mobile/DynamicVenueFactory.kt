@@ -21,7 +21,6 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMessageCodec
 import io.flutter.plugin.platform.PlatformView
 import io.flutter.plugin.platform.PlatformViewFactory
-import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.net.URI
 import java.util.concurrent.CountDownLatch
@@ -49,41 +48,6 @@ private fun trustedOrigin(raw: String?): String? {
     return "${uri.scheme}://${uri.rawAuthority}"
 }
 
-// The page can identify a table, seat or admission section.
-// Quantities, reservations and payments stay on the Flutter side.
-private fun validatedMessage(raw: String): String? {
-    if (raw.length !in 1..256) return null
-    val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-    return when (val type = json.opt("type")) {
-        "ready" -> if (json.length() == 2 && json.opt("version") == 1)
-            """{"type":"ready","version":1}""" else null
-        "toggleSeat", "chooseAdmission", "toggleTable" -> {
-            val field = when (type) {
-                "toggleSeat" -> "seatId"
-                "toggleTable" -> "tableId"
-                else -> "sectionId"
-            }
-            val id = json.opt(field)
-            if (json.length() != 2 || (id !is Int && id !is Long) ||
-                (id as Number).toLong() !in 1..9007199254740991L) return null
-            """{"type":"$type","$field":$id}"""
-        }
-        "stadiumFrame" -> {
-            val frame = json.optJSONArray("values") ?: return null
-            if (json.length() != 2 || frame.length() !in listOf(0, 8)) return null
-            for (i in 0 until frame.length()) {
-                val n = frame.opt(i)
-                if (n !is Int || n !in -800000..800000) return null
-            }
-            """{"type":"stadiumFrame","values":$frame}"""
-        }
-        "playStadiumVideo" -> if (json.length() == 1) """{"type":"playStadiumVideo"}""" else null
-        "rendered" -> if (json.length() == 1) """{"type":"rendered"}""" else null
-        // An explicit JS error or a malformed message both trigger fallback.
-        else -> null
-    }
-}
-
 @SuppressLint("SetJavaScriptEnabled")
 private class DynamicVenue(
     context: Context, messenger: BinaryMessenger, viewId: Int, params: Map<*, *>?
@@ -96,7 +60,7 @@ private class DynamicVenue(
     private val directory = entry?.removeSuffix("index.html")
     private var browser: WebView? = null
     private var port: WebMessagePort? = null
-    @Volatile private var clip: URI? = null
+    private val stadiumClip = StadiumClip(base)
     private var started = false
     @Volatile private var closed = false
 
@@ -115,14 +79,7 @@ private class DynamicVenue(
                         }
                     }
                     "stadiumSource" -> {
-                        // This path is provided by the app, not JavaScript.
-                        val raw = call.arguments as? String ?: ""
-                        clip = runCatching {
-                            if (raw.matches(Regex("/uploads/stadium-[0-9a-f]{32}[.]mp4"))) URI(base + raw)
-                            else URI(raw).takeIf { raw.length <= 2048 && it.scheme == "https" &&
-                                it.host != null && it.userInfo == null && it.fragment == null &&
-                                it.path.endsWith(".mp4", true) }
-                        }.getOrNull()
+                        stadiumClip.setSource(call.arguments as? String ?: "")
                     }
                     "send" -> {
                         val data = call.arguments as? String
@@ -164,7 +121,7 @@ private class DynamicVenue(
                 val path = url.removePrefix(ORIGIN)
                 if (request.isForMainFrame && path != entry) return denied()
                 if (!request.isForMainFrame && path == "/viewer/v1/stadium.mp4") {
-                    return streamClip(request)
+                    return stadiumClip.stream(request) ?: denied()
                 }
                 val file = path.removePrefix(directory)
                 if (file.length > 200 || !ASSET.matches(file) || ".." in file ||
@@ -198,7 +155,7 @@ private class DynamicVenue(
                     pair[0].setWebMessageCallback(object : WebMessagePort.WebMessageCallback() {
                         override fun onMessage(port: WebMessagePort, message: WebMessage) {
                             if (closed) return
-                            val payload = validatedMessage(message.data ?: "") ?: return fail()
+                            val payload = validatedViewerMessage(message.data ?: "") ?: return fail()
                             channel.invokeMethod("message", payload)
                         }
                     })
@@ -255,37 +212,6 @@ private class DynamicVenue(
             cachedBytes += bytes.size
             cache[path] = bytes
             return bytes
-        }
-    }
-
-    // A single virtual media endpoint. No cookies, bearer headers, or redirects.
-    private fun streamClip(request: WebResourceRequest): WebResourceResponse {
-        val uri = clip ?: return denied()
-        val http = runCatching { uri.toURL().openConnection() as java.net.HttpURLConnection }
-            .getOrNull() ?: return denied()
-        return try {
-            http.instanceFollowRedirects = false
-            http.connectTimeout = 8000
-            http.readTimeout = 15000
-            http.useCaches = false
-            request.requestHeaders.entries.firstOrNull { it.key.equals("range", true) }
-                ?.value?.takeIf { it.matches(Regex("bytes=[0-9]+-[0-9]*")) }
-                ?.let { http.setRequestProperty("Range", it) }
-            val status = http.responseCode
-            check(status in listOf(200, 206) && http.contentType?.substringBefore(";") == "video/mp4")
-            val headers = mutableMapOf("Cache-Control" to "no-store")
-            for (name in listOf("Content-Length", "Accept-Ranges", "Content-Range")) {
-                http.getHeaderField(name)?.let { headers[name] = it }
-            }
-            val data = object : java.io.FilterInputStream(http.inputStream) {
-                override fun close() {
-                    try { super.close() } finally { http.disconnect() }
-                }
-            }
-            WebResourceResponse("video/mp4", null, status, if (status == 206) "Partial Content" else "OK", headers, data)
-        } catch (_: Exception) {
-            http.disconnect()
-            denied()
         }
     }
 

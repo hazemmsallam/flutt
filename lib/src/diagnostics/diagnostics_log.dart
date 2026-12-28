@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 
-import '../api/api_client.dart';
+import '../api/api_exception.dart';
 import '../models/booking.dart';
 import '../models/event_detail.dart';
 import '../models/seat_map.dart';

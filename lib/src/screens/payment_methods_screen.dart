@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 import '../api/api_client.dart';
+import '../booking/checkout_session.dart';
+import '../api/booking_gateway.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../models/booking.dart';
 import '../models/event_summary.dart' show eventHasEnded;
@@ -9,7 +11,8 @@ import '../widgets/event_end_timer.dart';
 
 class PaymentMethodsScreen extends StatefulWidget {
   const PaymentMethodsScreen(
-      {super.key, required this.booking, this.eventEndAt});
+      {super.key, required this.booking, this.eventEndAt, this.api});
+  final CheckoutGateway? api;
 
   final Booking booking;
   final DateTime? eventEndAt;
@@ -20,11 +23,19 @@ class PaymentMethodsScreen extends StatefulWidget {
 
 class _PaymentMethodsScreenState extends State<PaymentMethodsScreen>
     with EventEndTimer {
-  final _api = ApiClient();
+  ApiClient? _owned;
+  late final CheckoutGateway _api = widget.api ?? (_owned = ApiClient());
+  @override
+  void dispose() {
+    _owned?.close();
+    super.dispose();
+  }
+
   bool _busy = false;
   bool _expired = false;
 
-  bool _paymentAccepted = false;
+  late final _checkout = CheckoutSession(widget.booking.id, _api);
+  bool get _paymentAccepted => _checkout.accepted;
 
   DateTime? get _endAt => widget.booking.eventEndAt ?? widget.eventEndAt;
   bool get _activeHold =>
@@ -32,22 +43,15 @@ class _PaymentMethodsScreenState extends State<PaymentMethodsScreen>
 
   Future<void> _pay() async {
     if (_busy || (!_paymentAccepted && !_activeHold)) return;
-    final booking = widget.booking;
     setState(() => _busy = true);
     try {
-      if (!_paymentAccepted) {
-        final result = await DiagnosticsLog.step(
-            'Payment booking=${booking.id}', () => _api.pay(booking.id));
-        if (!mounted) return;
-        if (!result.success) {
-          _notice(result.message ?? 'Payment failed. Try again.');
-          return;
-        }
-        _paymentAccepted = true;
+      final declined = await _checkout.authorize();
+      if (!mounted) return;
+      if (declined != null) {
+        _notice(declined);
+        return;
       }
-      final confirmed = await DiagnosticsLog.step(
-          'Load tickets booking=${booking.id}',
-          () => _api.getBooking(booking.id));
+      final confirmed = await _checkout.loadTickets();
       if (!mounted) return;
       if (confirmed.ticketsReady) {
         DiagnosticsLog.event(

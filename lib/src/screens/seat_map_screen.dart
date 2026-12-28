@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 
-import '../api/api_client.dart';
+import '../api/booking_gateway.dart';
+import '../booking/booking_selection.dart';
+import '../booking/hold_coordinator.dart';
+import '../booking/selection_policy.dart';
 import '../diagnostics/diagnostics_log.dart';
 import '../models/event_summary.dart';
 import '../models/seat_map.dart';
@@ -31,11 +33,13 @@ class SeatMapScreen extends StatefulWidget {
     this.eventEndAt,
     this.booking,
     this.resuming = false,
+    this.onMyTickets,
   });
   final EventSummary event;
   final DateTime? eventEndAt;
   final SeatMap initialMap;
-  final ApiClient api;
+  final SeatMapGateway api;
+  final VoidCallback? onMyTickets;
   final Map<int, int> quantities;
   final List<int> initialTableIds;
   final Booking? booking;
@@ -45,21 +49,13 @@ class SeatMapScreen extends StatefulWidget {
 }
 
 class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
-  late SeatMap _map = widget.initialMap;
-  late Booking? _booking = widget.booking;
-  late Set<int> _held = _ids(_booking);
-  late final Set<int> _selected = Set.of(_held);
-  late Map<int, TableOffer> _heldTables = {
-    for (final t in _booking?.tables ?? const <TableOffer>[]) t.id: t
-  };
-  late final Set<int> _tableIds = _booking == null
-      ? widget.initialTableIds.toSet()
-      : _heldTables.keys.toSet();
-  bool get _hasTables => _map.offers.isNotEmpty || _heldTables.isNotEmpty;
-  // Kept items retain their actual hold price even if the catalog changes.
-  TableOffer? _table(int id) => _heldTables[id] ?? _map.offersById[id];
-  Iterable<TableOffer> get _selectedTables =>
-      _tableIds.map(_table).whereType<TableOffer>();
+  late final _draft = BookingSelection(widget.initialMap,
+      initial: widget.booking,
+      quantities: widget.quantities,
+      initialTableIds: widget.initialTableIds,
+      resuming: widget.resuming);
+  SeatMap get _map => _draft.map;
+  Booking? get _booking => _draft.booking;
   Timer? _poll;
   final _view = TransformationController();
   final _viewport = GlobalKey();
@@ -113,98 +109,12 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
 
   bool _busy = false, _loading = false, _ended = false, _seatsFailed = false;
 
-  Set<int> _ids(Booking? booking) =>
-      booking?.seats.map((s) => s.seatId).whereType<int>().toSet() ?? <int>{};
   DateTime? get _endAt =>
       _booking?.eventEndAt ?? widget.eventEndAt ?? widget.event.endAt;
   bool get _expired =>
       _ended || eventHasEnded(_endAt) || _booking?.hasActiveHold == false;
-  // The pricing screen's snapshot predates the hold. Only a later map
-  // excludes our tickets from the server's available count.
-  late bool _afterHold = widget.resuming;
-  late Map<int, int> _heldGa =
-      _booking == null ? {} : _bookingAdmission(_booking!, widget.quantities);
-  late final Map<int, int> _ga =
-      _booking == null ? _admissionOnly(widget.quantities) : Map.of(_heldGa);
-
-  Map<int, int> _admissionOnly(Map<int, int> amounts) => {
-        for (final section in _map.sections)
-          if (section.isGeneralAdmission && (amounts[section.id] ?? 0) > 0)
-            section.id: amounts[section.id]!,
-      };
-
-  Map<int, int> _bookingAdmission(Booking booking, Map<int, int> fallback) {
-    final lines = <int, int>{};
-    for (final line in booking.generalAdmission) {
-      final id = line.sectionId;
-      if (id != null) lines[id] = (lines[id] ?? 0) + line.quantity;
-    }
-    return _admissionOnly(lines.isEmpty ? fallback : lines);
-  }
-
-  void _acceptHold(Booking booking) {
-    _booking = booking;
-    _heldTables = {for (final t in booking.tables) t.id: t};
-    _tableIds
-      ..clear()
-      ..addAll(_heldTables.keys);
-    _held = _ids(booking);
-    _selected
-      ..clear()
-      ..addAll(_held);
-    _heldGa = _bookingAdmission(booking, _ga);
-    _ga
-      ..clear()
-      ..addAll(_heldGa);
-    _afterHold = false;
-  }
-
-  int _stock(VenueSection section) {
-    final own = _heldGa[section.id] ?? 0;
-    if (section.price == null) return own;
-    final available = math.max(0, section.available);
-    final stock = _afterHold ? available + own : math.max(available, own);
-    return section.capacity > 0 ? math.min(stock, section.capacity) : stock;
-  }
-
-  Map<int, int> get _admissionStock => {
-        for (final section in _map.sections)
-          if (section.isGeneralAdmission) section.id: _stock(section)
-      };
-
-  bool get _hasGa => _map.sections.any((s) => s.isGeneralAdmission);
-
-  bool _canSelectSeat(Seat seat, VenueSection? section) =>
-      _held.contains(seat.id) ||
-      (seat.selectable &&
-          section != null &&
-          !section.isGeneralAdmission &&
-          section.price != null);
-
-  Map<int, int> get _counts {
-    final counts = Map.of(_ga);
-    for (final seat in _map.seats) {
-      final sectionId = seat.sectionId;
-      if (sectionId != null && _selected.contains(seat.id)) {
-        counts.update(sectionId, (n) => n + 1, ifAbsent: () => 1);
-      }
-    }
-    return counts;
-  }
-
-  int get _limit => _map.maxTicketsPerBooking ?? 0;
-  int get _count =>
-      _selected.length +
-      _ga.values.fold<int>(0, (a, b) => a + b) +
-      _selectedTables.guests;
-  bool get _complete => !_expired && _count > 0 && _count <= _limit;
-  bool get _changed =>
-      _heldTables.length != _tableIds.length ||
-      !_tableIds.containsAll(_heldTables.keys) ||
-      !mapEquals(_heldGa, _ga) ||
-      _held.length != _selected.length ||
-      !_held.containsAll(_selected);
-
+  bool get _complete =>
+      !_expired && _draft.count > 0 && _draft.count <= _draft.limit;
   bool _serverPlan(SeatMap map) =>
       map.viewerConfig != null &&
       DynamicVenue.supports(map) &&
@@ -245,10 +155,10 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
     DiagnosticsLog.event(
       'Map loaded event=${_map.eventId} '
       'mode=${_presentation(_map)} seats=${_map.seats.length} '
-      'held=${_held.length} tables=${_map.offers.length} '
-      'heldTables=${_heldTables.length} limit=$_limit',
+      'held=${_draft.held.length} tables=${_map.offers.length} '
+      'heldTables=${_draft.heldTables.length} limit=${_draft.limit}',
     );
-    for (final admission in _ga.entries) {
+    for (final admission in _draft.admissions.entries) {
       if (admission.value > 0) {
         DiagnosticsLog.event(
           'GA selected event=${_map.eventId} '
@@ -281,37 +191,12 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
           'mode=${_presentation(next)}',
         );
       }
-      final before = _count;
-      final available = {
-        for (final s in next.seats)
-          if (_selected.contains(s.id) &&
-              !next.tableBySeat.containsKey(s.id) &&
-              _canSelectSeat(s, next.sectionById(s.sectionId)))
-            s.id,
-      };
-      setState(() {
-        _map = next;
-        _afterHold = true;
-        _tableIds.removeWhere((id) =>
-            !_heldTables.containsKey(id) &&
-            _map.offersById[id]?.selectable != true);
-        _selected.retainAll(available);
-        for (final id in _ga.keys.toList()) {
-          final section = next.sectionById(id);
-          final stock = section != null && section.isGeneralAdmission
-              ? _stock(section)
-              : 0;
-          if (stock == 0) {
-            _ga.remove(id);
-          } else if (_ga[id]! > stock) {
-            _ga[id] = stock;
-          }
-        }
-      });
-      if (before != _count) {
+      final before = _draft.count;
+      setState(() => _draft.refresh(next));
+      if (before != _draft.count) {
         DiagnosticsLog.event(
           'Selection reduced by availability '
-          'event=${next.eventId} before=$before after=$_count',
+          'event=${next.eventId} before=$before after=${_draft.count}',
         );
         _snack('Availability changed. Check your selection.');
       }
@@ -327,30 +212,11 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
     if (_busy || !_complete) return;
     setState(() => _busy = true);
     try {
-      var booking = _booking;
-      if (booking == null) {
-        booking = await DiagnosticsLog.step<Booking>(
-          'Reserve event=${widget.event.id} tickets=$_count',
-          () => widget.api.createBooking(
-            widget.event.id,
-            _selected.toList(),
-            tableIds: _tableIds.toList(),
-            generalAdmission: Map.of(_ga),
-          ),
-        );
-        if (!mounted) return;
-        setState(() => _acceptHold(booking!));
-      } else if (_changed) {
-        final id = booking.id;
-        booking = await DiagnosticsLog.step<Booking>(
-          'Modify booking=$id tickets=$_count',
-          () => widget.api.changeItems(id, _selected.toList(), Map.of(_ga),
-              tableIds: _hasTables ? _tableIds.toList() : null),
-        );
-        if (!mounted) return;
-        setState(() => _acceptHold(booking!));
-      } else {
-        DiagnosticsLog.event('Booking unchanged, reusing hold');
+      final booking =
+          await HoldCoordinator(widget.api).save(widget.event.id, _draft);
+      if (!mounted) return;
+      if (!identical(booking, _booking)) {
+        setState(() => _draft.acceptHold(booking));
       }
       if (_expired) {
         DiagnosticsLog.event('Booking stopped, hold no longer active');
@@ -364,8 +230,8 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
       final paid = await Navigator.push<Booking>(
         context,
         MaterialPageRoute(
-          builder: (_) =>
-              PaymentMethodsScreen(booking: pending, eventEndAt: _endAt),
+          builder: (_) => PaymentMethodsScreen(
+              booking: pending, eventEndAt: _endAt, api: widget.api),
         ),
       );
       if (!mounted) return;
@@ -377,7 +243,8 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
       await Navigator.push<void>(
         context,
         MaterialPageRoute(
-          builder: (_) => PaymentConfirmationScreen(booking: paid),
+          builder: (_) => PaymentConfirmationScreen(
+              booking: paid, onMyTickets: widget.onMyTickets),
         ),
       );
       if (mounted) Navigator.pop(context, true);
@@ -408,7 +275,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
     }
     final id = section.id;
     final label = _map.sectionLabel(section);
-    var quantity = _ga[id] ?? 0;
+    var quantity = _draft.admissions[id] ?? 0;
     final result = await showModalBottomSheet<int>(
       context: context,
       useSafeArea: true,
@@ -418,8 +285,9 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
       builder: (sheet) => StatefulBuilder(
         builder: (context, update) {
           final current = _map.sectionById(id);
-          final stock = current == null ? 0 : _stock(current);
-          final limit = _limit - _count + (_ga[id] ?? 0);
+          final stock = current == null ? 0 : _draft.stock(current);
+          final limit =
+              _draft.limit - _draft.count + (_draft.admissions[id] ?? 0);
           final price = (section.price ?? 0) + section.serviceFeePerTicket;
           return SafeArea(
             top: false,
@@ -477,7 +345,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
                   ),
                   if (quantity >= limit)
                     Text(
-                        'Maximum $_limit ${_hasTables ? "guests" : "tickets"} per booking.'),
+                        'Maximum ${_draft.limit} ${_draft.hasTables ? "guests" : "tickets"} per booking.'),
                   const SizedBox(height: 16),
                   FilledButton(
                     style: FilledButton.styleFrom(
@@ -499,21 +367,22 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
     final current = _map.sectionById(id);
     if (current == null ||
         !current.isGeneralAdmission ||
-        result > _stock(current) ||
-        (result > (_ga[id] ?? 0) &&
-            result + _count - (_ga[id] ?? 0) > _limit)) {
+        result > _draft.stock(current) ||
+        (result > (_draft.admissions[id] ?? 0) &&
+            result + _draft.count - (_draft.admissions[id] ?? 0) >
+                _draft.limit)) {
       _snack('Availability changed. Check your selection.');
       return;
     }
     setState(() {
       if (result == 0) {
-        _ga.remove(id);
+        _draft.admissions.remove(id);
       } else {
-        _ga[id] = result;
+        _draft.admissions[id] = result;
       }
     });
     DiagnosticsLog.event(
-      'GA changed event=${_map.eventId} section=$id quantity=$result tickets=$_count',
+      'GA changed event=${_map.eventId} section=$id quantity=$result tickets=${_draft.count}',
     );
   }
 
@@ -530,14 +399,15 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
         child: ListView(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             children: [
-              Text('Choose a table · $_count/$_limit guests',
+              Text('Choose a table · ${_draft.count}/${_draft.limit} guests',
                   style: Theme.of(sheet).textTheme.titleLarge),
               const SizedBox(height: 12),
               TableOptions(
-                tables: {..._map.offersById, ..._heldTables}.values.toList(),
-                selected: _tableIds,
-                held: _heldTables.keys.toSet(),
-                remaining: math.max(0, _limit - _count),
+                tables:
+                    {..._map.offersById, ..._draft.heldTables}.values.toList(),
+                selected: _draft.tableIds,
+                held: _draft.heldTables.keys.toSet(),
+                remaining: math.max(0, _draft.limit - _draft.count),
                 currency: widget.event.currency ?? 'JOD',
                 onToggle: (id) => Navigator.pop(sheet, id),
               )
@@ -549,25 +419,26 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
 
   void _toggleTable(int id) {
     if (_busy || _expired) return;
-    if (_tableIds.contains(id)) {
-      setState(() => _tableIds.remove(id));
+    if (_draft.tableIds.contains(id)) {
+      setState(() => _draft.tableIds.remove(id));
       DiagnosticsLog.event(
-          'Table removed event=${_map.eventId} table=$id guests=$_count');
+          'Table removed event=${_map.eventId} table=$id guests=${_draft.count}');
       return;
     }
-    final table = _table(id);
-    if (table == null || !(table.selectable || _heldTables.containsKey(id))) {
+    final table = _draft.table(id);
+    if (table == null ||
+        !SelectionPolicy.table(table, _draft.heldTables.keys.toSet())) {
       _snack('This table is unavailable.');
       return;
     }
-    if (_count + table.guests > _limit) {
+    if (_draft.count + table.guests > _draft.limit) {
       _snack(
-          'Maximum $_limit guests per booking. This table includes ${table.party}.');
+          'Maximum ${_draft.limit} guests per booking. This table includes ${table.party}.');
       return;
     }
-    setState(() => _tableIds.add(id));
+    setState(() => _draft.tableIds.add(id));
     DiagnosticsLog.event(
-        'Table selected event=${_map.eventId} table=$id guests=$_count');
+        'Table selected event=${_map.eventId} table=$id guests=${_draft.count}');
   }
 
   Future<void> _chooseByNumber() async {
@@ -613,9 +484,9 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
                       itemBuilder: (context, index) {
                         final seat = matches[index];
                         final section = _map.sectionById(seat.sectionId);
-                        final chosen = _selected.contains(seat.id);
-                        final available =
-                            chosen || _canSelectSeat(seat, section);
+                        final chosen = _draft.selected.contains(seat.id);
+                        final available = chosen ||
+                            SelectionPolicy.seat(seat, _map, _draft.held);
                         return ListTile(
                           enabled: available,
                           leading: Icon(
@@ -661,7 +532,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
     final section = seat.sectionId == null ? '' : ' section=${seat.sectionId}';
     DiagnosticsLog.event(
       'Seat $action event=${_map.eventId}$section '
-      'seat=${seat.id} selected=${_selected.length} tickets=$_count',
+      'seat=${seat.id} selected=${_draft.selected.length} tickets=${_draft.count}',
     );
   }
 
@@ -672,25 +543,25 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
       _toggleTable(table.id);
       return;
     }
-    if (_selected.contains(s.id)) {
-      setState(() => _selected.remove(s.id));
+    if (_draft.selected.contains(s.id)) {
+      setState(() => _draft.selected.remove(s.id));
       _logSeatChange(s, added: false);
       return;
     }
-    if (!_canSelectSeat(s, _map.sectionById(s.sectionId))) {
+    if (!SelectionPolicy.seat(s, _map, _draft.held)) {
       DiagnosticsLog.event('Seat rejected, unavailable');
       _snack(s.selectable
           ? 'This section is unavailable.'
           : 'Seat ${_map.labels.seat(s.sectionId, s.label)} is unavailable.');
       return;
     }
-    if (_count >= _limit) {
-      DiagnosticsLog.event('Seat rejected, ticket limit=$_limit');
+    if (_draft.count >= _draft.limit) {
+      DiagnosticsLog.event('Seat rejected, ticket limit=${_draft.limit}');
       _snack(
-          'Maximum $_limit ${_hasTables ? "guests" : "tickets"} per booking.');
+          'Maximum ${_draft.limit} ${_draft.hasTables ? "guests" : "tickets"} per booking.');
       return;
     }
-    setState(() => _selected.add(s.id));
+    setState(() => _draft.selected.add(s.id));
     _logSeatChange(s, added: true);
   }
 
@@ -699,7 +570,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
   Widget _selectionRail(Map<int, int> counts) {
     return SizedBox(
       height: 48,
-      child: counts.isEmpty && !_hasGa && !_hasTables
+      child: counts.isEmpty && !_draft.hasGa && !_draft.hasTables
           ? const Align(
               alignment: Alignment.centerLeft,
               child: Text(
@@ -711,17 +582,17 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
           : ListView(
               scrollDirection: Axis.horizontal,
               children: [
-                if (_hasTables)
+                if (_draft.hasTables)
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ActionChip(
                       avatar: const Icon(Icons.table_restaurant_outlined,
                           color: ticketOrange),
-                      label: Text('Tables × ${_tableIds.length}'),
+                      label: Text('Tables × ${_draft.tableIds.length}'),
                       onPressed: _expired || _busy ? null : _chooseTable,
                     ),
                   ),
-                for (final t in _selectedTables)
+                for (final t in _draft.selectedTables)
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
                     child: InputChip(
@@ -766,7 +637,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
                       ),
                     ),
                 for (final s in _map.seats)
-                  if (_selected.contains(s.id))
+                  if (_draft.selected.contains(s.id))
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: InputChip(
@@ -780,8 +651,8 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
   }
 
   Widget _previewFooter(Map<int, int> counts) {
-    final empty = _count == 0;
-    final onlyGa = !_map.hasIndividualSeats && !_hasTables;
+    final empty = _draft.count == 0;
+    final onlyGa = !_map.hasIndividualSeats && !_draft.hasTables;
     return Material(
       color: const Color(0xff262626),
       borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
@@ -801,15 +672,15 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '$_count / $_limit ${_hasTables ? "guests" : _hasGa ? "tickets" : "seats"}',
+                          '${_draft.count} / ${_draft.limit} ${_draft.hasTables ? "guests" : _draft.hasGa ? "tickets" : "seats"}',
                           style: const TextStyle(fontSize: 12),
                         ),
                         Text(
                           empty
-                              ? (_hasTables || onlyGa
+                              ? (_draft.hasTables || onlyGa
                                   ? 'Select tickets'
                                   : 'Select seats')
-                              : '${amount(totalDue(_map, counts) + _selectedTables.cost)} ${widget.event.currency ?? "JOD"}',
+                              : '${amount(totalDue(_map, counts) + _draft.selectedTables.cost)} ${widget.event.currency ?? "JOD"}',
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 20,
@@ -834,14 +705,14 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
                     onPressed: _busy || (empty && _waiting)
                         ? null
                         : empty
-                            ? _hasTables
+                            ? _draft.hasTables
                                 ? _chooseTable
                                 : onlyGa
                                     ? () => _chooseAdmission(
                                           _map.sections.firstWhere(
                                             (s) =>
                                                 s.isGeneralAdmission &&
-                                                _stock(s) > 0,
+                                                _draft.stock(s) > 0,
                                             orElse: () =>
                                                 _map.sections.firstWhere(
                                               (s) => s.isGeneralAdmission,
@@ -858,7 +729,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
                         _busy
                             ? 'Please wait…'
                             : empty
-                                ? (_hasTables
+                                ? (_draft.hasTables
                                     ? 'Find a table'
                                     : onlyGa
                                         ? 'Choose tickets'
@@ -880,7 +751,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
   bool get _waiting =>
       !_map.complete &&
       (_map.hasIndividualSeats ||
-          _hasTables ||
+          _draft.hasTables ||
           _map.seatMap3d ||
           _serverPlan(_map));
 
@@ -896,18 +767,18 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
   Widget _sectionPlan() => SectionMapView(
         map: _map,
         onSectionTap: _chooseAdmission,
-        gaQuantities: Map.of(_ga),
-        admissionStock: _admissionStock,
+        gaQuantities: Map.of(_draft.admissions),
+        admissionStock: _draft.admissionStock,
       );
 
   Widget _seatPlan() {
     if (_waiting && (_seatsFailed || !DynamicVenue.supports(_map))) {
       return _waitingForSeats();
     }
-    final selected = Set<int>.of(_selected);
+    final selected = Set<int>.of(_draft.selected);
     final plan = _waiting
         ? _waitingForSeats()
-        : _map.seats.isEmpty && !_hasTables
+        : _map.seats.isEmpty && !_draft.hasTables
             ? InteractiveViewer(
                 transformationController: _view,
                 maxScale: 32,
@@ -916,28 +787,28 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
             : HallPlan(
                 controller: _view,
                 map: _map,
-                held: _held,
+                held: _draft.held,
                 selected: selected,
-                selectedTables: Set.of(_tableIds),
-                heldTables: _heldTables.keys.toSet(),
+                selectedTables: Set.of(_draft.tableIds),
+                heldTables: _draft.heldTables.keys.toSet(),
                 onTableTap: _toggleTable,
                 onSectionTap: _chooseAdmission,
-                gaQuantities: Map.of(_ga),
-                admissionStock: _admissionStock,
+                gaQuantities: Map.of(_draft.admissions),
+                admissionStock: _draft.admissionStock,
                 onSeat: _toggle,
               );
     if (!_map.seatMap3d && !_serverPlan(_map)) return plan;
 
     // Older servers supply a 3D layout without a dynamic viewer protocol.
     if (_map.viewerUrl == null && _map.viewerVersion == null) {
-      if (_hasTables) return plan;
+      if (_draft.hasTables) return plan;
       return InteractiveViewer(
         transformationController: _view,
         maxScale: 32,
         child: RepaintBoundary(
           child: Venue3DView(
             map: _map,
-            heldIds: _held,
+            heldIds: _draft.held,
             selectedIds: selected,
             onToggle: _toggle,
             onFocusTable: _focusTable,
@@ -950,14 +821,14 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
       key: _remote,
       map: _map,
       selected: selected,
-      held: Set.of(_held),
+      held: Set.of(_draft.held),
       onToggle: _toggle,
-      selectedTables: Set.of(_tableIds),
-      heldTables: _heldTables.keys.toSet(),
+      selectedTables: Set.of(_draft.tableIds),
+      heldTables: _draft.heldTables.keys.toSet(),
       onTableTap: _toggleTable,
       onSectionTap: _chooseAdmission,
-      gaQuantities: Map.of(_ga),
-      admissionStock: _admissionStock,
+      gaQuantities: Map.of(_draft.admissions),
+      admissionStock: _draft.admissionStock,
       fallback: plan,
     );
   }
@@ -969,10 +840,10 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
       return EndedEventScreen(eventName: widget.event.name);
     }
     final preview = _booking == null;
-    final counts = _counts;
+    final counts = _draft.counts;
     final hasSeats = _map.hasIndividualSeats;
     final zoomable = _waiting ||
-        _hasTables ||
+        _draft.hasTables ||
         hasSeats ||
         _liveTerraces(_map) ||
         _serverPlan(_map);
@@ -1091,21 +962,21 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
                     style: TextStyle(fontWeight: FontWeight.w800, fontSize: 23),
                   ),
                   const SizedBox(height: 10),
-                  if (!preview || _hasGa || _hasTables)
+                  if (!preview || _draft.hasGa || _draft.hasTables)
                     Text(
                       _expired
                           ? 'Your hold expired. Go back to choose tickets again.'
-                          : _hasTables
-                              ? 'Tap a whole table or choose from the list. ($_count/$_limit guests)'
-                              : _hasGa
+                          : _draft.hasTables
+                              ? 'Tap a whole table or choose from the list. (${_draft.count}/${_draft.limit} guests)'
+                              : _draft.hasGa
                                   ? hasSeats
-                                      ? 'Tap a seat or a general admission area. ($_count/$_limit)'
-                                      : 'Tap a section to choose tickets. No assigned seats. ($_count/$_limit)'
-                                  : 'Tap seats to add or remove them. Continue to save changes. ($_count/$_limit)',
+                                      ? 'Tap a seat or a general admission area. (${_draft.count}/${_draft.limit})'
+                                      : 'Tap a section to choose tickets. No assigned seats. (${_draft.count}/${_draft.limit})'
+                                  : 'Tap seats to add or remove them. Continue to save changes. (${_draft.count}/${_draft.limit})',
                       style: const TextStyle(fontSize: 14, height: 1.45),
                     ),
                 ],
-                if (_hasTables || _hasGa || (!_full && hasSeats))
+                if (_draft.hasTables || _draft.hasGa || (!_full && hasSeats))
                   _selectionRail(counts),
                 Expanded(
                   child: zoomable
@@ -1126,24 +997,24 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
             ),
           ),
         ),
-        floatingActionButton: _full && _count > 0
+        floatingActionButton: _full && _draft.count > 0
             ? FloatingActionButton.extended(
                 backgroundColor: ticketOrange,
                 foregroundColor: Colors.black,
                 onPressed: _busy || !_complete ? null : _continue,
-                label: Text('Continue · $_count'),
+                label: Text('Continue · ${_draft.count}'),
                 icon: const Icon(Icons.arrow_forward),
               )
             : null,
         bottomNavigationBar: _full
             ? null
             : preview
-                ? (hasSeats || _hasGa || _hasTables
+                ? (hasSeats || _draft.hasGa || _draft.hasTables
                     ? _previewFooter(counts)
                     : null)
                 : TicketTotal(
-                    total: _changed
-                        ? totalDue(_map, counts) + _selectedTables.cost
+                    total: _draft.changed
+                        ? totalDue(_map, counts) + _draft.selectedTables.cost
                         : _booking!.totalAmount,
                     currency: widget.event.currency ?? 'JOD',
                     busy: _busy,

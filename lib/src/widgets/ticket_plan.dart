@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import '../models/seat_map.dart';
+import '../booking/selection_policy.dart';
 import 'section_map_view.dart'
     show
         VenueFurniturePainter,
@@ -379,8 +380,8 @@ class _PlanPainter extends CustomPainter {
           ? selected.contains(s.id)
           : selectedTables.contains(table.id);
       final available = table == null
-          ? s.selectable || held.contains(s.id)
-          : table.selectable || heldTables.contains(table.id);
+          ? SelectionPolicy.seat(s, map, held)
+          : SelectionPolicy.table(table, heldTables);
       paint.color = chosen
           ? ticketOrange
           : !available
