@@ -240,6 +240,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
         return;
       }
       _ended = true;
+      final mapRoute = ModalRoute.of(context);
       await Navigator.push<void>(
         context,
         MaterialPageRoute(
@@ -247,7 +248,9 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
               booking: paid, onMyTickets: widget.onMyTickets),
         ),
       );
-      if (mounted) Navigator.pop(context, true);
+      // My Tickets can remove the confirmation and map together. A removed
+      // route's future completes while its widget may still be mounted.
+      if (mounted && mapRoute?.isCurrent == true) Navigator.pop(context, true);
     } catch (e) {
       if (mounted) _snack(e.toString());
     } finally {

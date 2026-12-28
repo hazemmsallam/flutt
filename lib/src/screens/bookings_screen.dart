@@ -41,7 +41,9 @@ class _BookingsScreenState extends State<BookingsScreen> {
 
   Future<void> _reload() async {
     final request = DiagnosticsLog.step('My tickets', _api.myBookings);
-    setState(() => _future = request);
+    setState(() {
+      _future = request;
+    });
     try {
       await request;
     } catch (_) {

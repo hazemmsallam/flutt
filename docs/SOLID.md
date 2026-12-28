@@ -43,8 +43,9 @@ No new deployment keys, viewer release or backend change is needed for this refa
 
 The isolated clone used existing dependency caches. Run `flutter pub get --offline`, `flutter test --no-pub`, `flutter analyze --no-pub`, and from the Android project run `gradle --offline :app:compileDebugKotlin` with Gradle 9.1.0.
 
-- Flutter passed 162 tests. Analysis reported no issues. Android debug Kotlin compilation succeeded.
+- Flutter passed 164 tests in 27 suites. The 25 baseline suites and one fixture were byte-identical to the previous version. Comparing the Flutter JSON reports by suite, test name, result and skip state confirmed all 157 originals passed without skips. Analysis reported no issues. Android debug Kotlin compilation succeeded.
 - [booking_boundaries_test.dart](../test/booking_boundaries_test.dart) adds five cases covering injected checkout and ticket retry, concurrent authorization, signed and native eligibility, held GA stock across snapshots, and table replacement semantics.
+- [checkout_navigation_test.dart](../test/checkout_navigation_test.dart) covers two embedded checkout journeys through the map and through booking history. Both check event refresh, one charge, a refreshed My Tickets list, back navigation to the feature and then its host, and ownership of the borrowed client. The map only pops after confirmation if its route is still current. Reloading events or bookings updates state synchronously before awaiting the request.
 - Existing host session, table booking, ticket plan, signed viewer, release, bundle, and dynamic viewer tests protect compatibility. Real release assets and physical Android playback were not exercised.
 
 ## Remaining work

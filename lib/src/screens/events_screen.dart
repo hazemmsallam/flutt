@@ -91,10 +91,16 @@ class _EventsScreenState extends State<EventsScreen> with EventEndTimer {
   }
 
   Future<void> _reload() async {
-    setState(
-        () => _future = DiagnosticsLog.step('Events', _api.availableEvents));
+    final request = DiagnosticsLog.step('Events', _api.availableEvents);
+    setState(() {
+      _future = request;
+    });
     _refreshHold();
-    await _future;
+    try {
+      await request;
+    } catch (_) {
+      // FutureBuilder shows the failed request and offers a retry.
+    }
   }
 
   @override
