@@ -145,14 +145,17 @@ lib/
     theme/seat_colors.dart      type/status colours (match the admin)
     widgets/
       ticket_plan.dart          pricing rows and the interactive 2D seat map
-      dynamic_venue.dart        the live Android 3D viewer bridge
+      dynamic_venue.dart        signed Android 2D and 3D viewer bridge
       countdown.dart            hold-expiry timer
     screens/                    events, seat map, booking, bookings list
+      seat_map/                 presentation, camera, toolbar, sheets and selection bars
+    viewer/                     signed transport, bundle, manifest and release checks
+    booking/                    draft selection, holds and checkout policy
 ```
 
 ## Notes
 
 - Seat colours mirror the admin: VIP purple, Premium blue, Regular slate; held = grey,
   sold = dark, selected = amber.
-- The backend caches the seat map with a short TTL, so status/type/layout changes can lag a
-  few seconds after an admin edit.
+- The open map polls every eight seconds. ApiClient sends the last ETag for each path and reuses the previous snapshot on HTTP 304.
+- If the signed viewer cannot start or its metadata is missing, the native 2D plan keeps the current selection. See the [screen and viewer handover](docs/SOLID.md#seat-map-after-cleanup).

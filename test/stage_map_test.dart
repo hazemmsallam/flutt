@@ -1,10 +1,13 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ticketing_mobile/src/models/seat_map.dart';
+import 'package:ticketing_mobile/src/widgets/dynamic_venue.dart';
 import 'package:ticketing_mobile/src/widgets/polygon_label.dart';
 import 'package:ticketing_mobile/src/widgets/section_map_view.dart';
-import 'package:ticketing_mobile/src/widgets/venue_3d_view.dart';
-import 'package:ticketing_mobile/src/widgets/seat_map_view.dart';
+import 'package:ticketing_mobile/src/widgets/ticket_plan.dart';
 
 const outline = [
   Offset(100, 40),
@@ -144,7 +147,7 @@ void main() {
     expect(paint, paints..rrect(color: const Color(0xFFD9D9D9)));
   });
 
-  testWidgets('seat picker paints the stage and rotated table behind seats',
+  testWidgets('HallPlan paints the stage and rotated table behind seats',
       (tester) async {
     final map = readMap(data);
     map.tables.add(VenueTable.fromJson({
@@ -164,37 +167,60 @@ void main() {
       'layoutY': 510,
       'status': 'AVAILABLE',
     }));
-    await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-            body: SeatMapView(
-      map: map,
-      section: map.sections.first,
-      seats: map.seats,
-      selectedIds: const {},
-      onToggle: (_) {},
-    ))));
-    final furniture = find.byKey(const ValueKey('seat-map-furniture'));
+    final taps = <int>[];
+    Widget view(SeatMap layout) => Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: SizedBox(
+              width: 400,
+              height: 300,
+              child: HallPlan(
+                map: layout,
+                selected: const {10},
+                onSeat: (seat) => taps.add(seat.id),
+              ),
+            ),
+          ),
+        );
+    await tester.pumpWidget(view(map));
+    final paint = find.descendant(
+        of: find.byKey(const ValueKey('hall-plan')),
+        matching: find.byType(CustomPaint));
     expect(
-        furniture,
+        paint,
         paints
-          ..path(color: const Color(0xFFD9D9D9))
-          ..rrect(color: const Color(0xFFE5E7EB)));
-    await tester.tap(find.byTooltip('Zoom to section / show hall'));
-    await tester.pump();
-    final viewer =
-        tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
-    expect(viewer.transformationController!.value.getMaxScaleOnAxis(),
-        greaterThan(1));
+          ..path(
+            color: const Color(0xFFD9D9D9),
+            includes: const [Offset(60, 30), Offset(200, 180)],
+            excludes: const [Offset(60, 180), Offset(320, 180)],
+          )
+          ..rotate(angle: 16 * math.pi / 180)
+          ..rrect(color: const Color(0xFFE5E7EB))
+          ..rect(color: ticketOrange));
+    final origin = tester.getTopLeft(paint);
+    await tester.tapAt(origin + const Offset(200, 180));
+    await tester.tapAt(origin + const Offset(35, 266));
+    expect(taps, isEmpty);
+    await tester.tapAt(origin + const Offset(75, 265));
+    expect(taps, [10]);
+
+    await tester.pumpWidget(view(readMap(null)));
+    expect(
+        paint,
+        paints
+          ..path(
+            color: const Color(0xFFD9D9D9),
+            includes: const [Offset(200, 15)],
+            excludes: const [Offset(200, 180)],
+          ));
   });
 
-  testWidgets('3D renders both custom and legacy stages', (tester) async {
+  test('live viewer receives the custom outline and a reset to default', () {
+    final session = VenueSession();
     for (final stage in [data, null]) {
-      await tester.pumpWidget(Directionality(
-        textDirection: TextDirection.ltr,
-        child: Venue3DView(
-            map: readMap(stage), selectedIds: const {}, onToggle: (_) {}),
-      ));
-      expect(tester.takeException(), isNull);
+      final message = jsonDecode(session.update(readMap(stage), {}, {}));
+      expect(message['type'], 'layout');
+      expect(message['layout']['stagePoints'], stage ?? []);
     }
   });
 }

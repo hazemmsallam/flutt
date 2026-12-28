@@ -25,7 +25,7 @@ The public entry points in `lib/ticketing_mobile.dart` remain `Config` and `Even
 
 A map obtained before a new hold still counts that user's places as available. Only a later poll adds back the user's own GA places, bounded by section capacity. A resumed hold starts with that later-snapshot behavior. Refresh removes unavailable selections and clamps GA quantities. The server remains authoritative.
 
-[SelectionPolicy](../lib/src/booking/selection_policy.dart) is shared between map taps, seat search, HallPlan, the legacy 3D painter and VenueSession. Available individual seats need a priced seated section. The user's held seat remains restorable. Whole-table offers use the table status and ownership instead. This intentionally fixes a visual discrepancy where an unpriced seat could appear available in native 2D and be rejected on tap. SeatMap indexes sections once per snapshot.
+[SelectionPolicy](../lib/src/booking/selection_policy.dart) is shared between map taps, seat search, HallPlan and VenueSession. Available individual seats need a priced seated section. The user's held seat remains restorable. Whole-table offers use the table status and ownership instead. This intentionally fixes a visual discrepancy where an unpriced seat could appear available in native 2D and be rejected on tap. SeatMap indexes sections once per snapshot.
 
 After payment acceptance, retrying ticket retrieval issues only a GET. Acceptance lives in memory for the open checkout. A lost response before acceptance or process termination still requires server-side reconciliation. The client does not promise exactly-once settlement across restarts.
 
@@ -39,7 +39,26 @@ After payment acceptance, retrying ticket retrieval issues only a GET. Acceptanc
 
 No new deployment keys, viewer release or backend change is needed for this refactor. An app rebuild is required before clients run these changes.
 
-## Verification
+## Seat map after cleanup
+
+[SeatMapScreen](../lib/src/screens/seat_map_screen.dart) owns the editable selection, polling timer, stale-result guard, holds, checkout and camera lifetime. A tap updates the draft. Switching renderers or opening a sheet does not create a new hold. Keep gesture and search eligibility aligned with SelectionPolicy.
+
+| File | Responsibility |
+| --- | --- |
+| [plan_view.dart](../lib/src/screens/seat_map/plan_view.dart) | SeatPlanPresentation chooses a renderer using one map snapshot. SeatPlanCamera routes zoom and fit to the active view. SeatPlanView passes the same held and selected items to DynamicVenue and its native fallback. |
+| [plan_toolbar.dart](../lib/src/screens/seat_map/plan_toolbar.dart) | SeatPlanToolbar and SeatPlanHeading present navigation, zoom, search and context. |
+| [selection_sheets.dart](../lib/src/screens/seat_map/selection_sheets.dart) | showAdmissionSheet, showTableSheet and showSeatSearchSheet return a choice to the screen. |
+| [selection_bars.dart](../lib/src/screens/seat_map/selection_bars.dart) | SeatSelectionRail and SeatSelectionFooter display the current choice, total and available actions. |
+
+The verified Android WebView remains registered as `dynamic-venue`. Its geometry and selection data still use the current map. A missing or unsupported viewer configuration now uses the native plan directly even when the old 3D flag is true. A failed signed load also has a native fallback. HallPlan handles chairs and tables. SectionMapView handles sections without individual seating. Never run an unverified viewer to recover from a failed download.
+
+The obsolete bundled 3D tour, its Android factory and assets, the unused SeatMapView and the unused TicketReviewScreen were removed. Keep `venue_tour.dart` because the active bridge needs its data encoder. This is a compatibility change for an old server that only supplies the 3D flag.
+
+## Verification after cleanup
+
+The starting point was `54fae18`. The old suite passed 164 tests. The updated suite passed 166 with none skipped, including the case where a refreshed map loses viewer metadata while a chair is selected. Flutter analysis reported no issues. Arm64 debug builds using the isolated test application ID measured 100,293,687 and 90,096,174 bytes respectively. This measures APK size only.
+
+## Earlier SOLID verification
 
 The isolated clone used existing dependency caches. Run `flutter pub get --offline`, `flutter test --no-pub`, `flutter analyze --no-pub`, and from the Android project run `gradle --offline :app:compileDebugKotlin` with Gradle 9.1.0.
 
@@ -50,4 +69,4 @@ The isolated clone used existing dependency caches. Run `flutter pub get --offli
 
 ## Remaining work
 
-`SeatMapScreen` still coordinates gestures, bottom sheets, polling, renderer selection and navigation. Move polling into a lifecycle-aware controller if the refresh policy changes. Keep the current stale-response guard and the 2D fallback. The API adapter still owns map ETags and response mapping. Introduce another adapter when those policies need independent testing or another source. No extra inheritance layer is needed for the existing renderers.
+If refresh policy changes, consider moving polling into a lifecycle-aware controller. Keep the stale-response guard, draft state and native fallback intact. The API adapter owns map ETags and response mapping.

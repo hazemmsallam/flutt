@@ -12,7 +12,6 @@ class MainActivity : FlutterActivity() {
         venueVideo = VenueVideoPlayer(flutterEngine)
         youtube = VenueYouTube(flutterEngine, applicationContext)
         val registry = flutterEngine.platformViewsController.registry
-        registry.registerViewFactory("venue-tour", VenueTourFactory())
         registry.registerViewFactory(
             "dynamic-venue", DynamicVenueFactory(flutterEngine.dartExecutor.binaryMessenger)
         )

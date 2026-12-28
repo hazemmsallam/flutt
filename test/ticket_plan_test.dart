@@ -13,14 +13,15 @@ import 'package:ticketing_mobile/src/screens/events_screen.dart';
 import 'package:ticketing_mobile/src/screens/payment_methods_screen.dart';
 import 'package:ticketing_mobile/src/models/booking.dart';
 import 'package:ticketing_mobile/src/theme/app_theme.dart';
+import 'package:ticketing_mobile/src/widgets/dynamic_venue.dart';
 import 'package:ticketing_mobile/src/widgets/section_map_view.dart';
 import 'package:ticketing_mobile/src/widgets/ticket_plan.dart';
-import 'package:ticketing_mobile/src/widgets/venue_3d_view.dart';
 
 class FakeApi extends ApiClient {
   bool taken = false;
   bool threeD = false;
   int? viewerVersion;
+  Map<String, dynamic>? viewerConfig;
   bool sameNames = false;
   String? vipMode = 'SEATED';
   int? vipPrice = 120;
@@ -125,6 +126,7 @@ class FakeApi extends ApiClient {
         'seatMap3d': threeD,
         if (viewerVersion != null) ...{
           'viewerVersion': viewerVersion,
+          if (viewerConfig != null) 'viewerConfig': viewerConfig,
           'viewerUrl': '/viewer/v1/index.html'
         },
         if (threeD)
@@ -202,8 +204,10 @@ class TerraceApi extends FakeApi {
       SeatMap.fromJson({
         'eventId': id,
         'seatMap3d': threeD,
-        'viewerVersion': viewerVersion,
-        'viewerUrl': '/viewer/v1/index.html',
+        if (viewerVersion != null) ...{
+          'viewerVersion': viewerVersion,
+          'viewerUrl': '/viewer/v1/index.html',
+        },
         'maxTicketsPerBooking': limit,
         'layoutWidth': 400,
         'layoutHeight': 300,
@@ -277,6 +281,17 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(f);
     await t.pumpAndSettle();
+  }
+
+  Offset seatCenter(WidgetTester t, int id) {
+    final map = t.widget<HallPlan>(find.byType(HallPlan)).map;
+    final seat = map.seats.singleWhere((s) => s.id == id);
+    final hall =
+        t.renderObject<RenderBox>(find.byKey(const ValueKey('hall-plan')));
+    return hall.localToGlobal(Offset(
+      (seat.x + seat.w / 2) * hall.size.width / map.layoutWidth,
+      (seat.y + seat.h / 2) * hall.size.height / map.layoutHeight,
+    ));
   }
 
   bool addEnabled(WidgetTester t, String label) =>
@@ -906,6 +921,44 @@ void main() {
   }
 
   testWidgets(
+      'configured 2D hands the draft to HallPlan when viewer metadata disappears',
+      (t) async {
+    final api = FakeApi()
+      ..viewerVersion = 1
+      ..viewerConfig = {
+        'defaultMode': '2D',
+        'modes': ['2D', '3D']
+      };
+    final packets = <Map<String, dynamic>>[];
+    final message = mockViewer(t, sent: packets.add);
+    await start(t, api);
+    final preview = find.text('Seating Plan Layout');
+    await t.ensureVisible(preview);
+    await t.pumpAndSettle();
+    await t.tap(preview);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    await t.pump();
+    expect(find.byType(AndroidView), findsOneWidget);
+    await message({'type': 'ready', 'version': 1});
+    await message({'type': 'rendered'});
+    expect(packets.first['layout']['viewerConfig'], api.viewerConfig);
+    await message({'type': 'toggleSeat', 'seatId': 2});
+    expect(packets.last['selected'], [2]);
+
+    api.viewerVersion = null;
+    await t.pump(const Duration(seconds: 8));
+    await t.pumpAndSettle();
+    expect(find.byType(AndroidView), findsNothing);
+    expect(find.byType(DynamicVenue), findsNothing);
+    expect(t.widget<HallPlan>(find.byType(HallPlan)).selected, {2});
+    await t.tapAt(seatCenter(t, 3));
+    await t.pumpAndSettle();
+    expect(t.widget<HallPlan>(find.byType(HallPlan)).selected, {2, 3});
+    expect(api.creates + api.updates + api.releases, 0);
+  });
+
+  testWidgets(
       'Live 3D has no switch and a viewer error keeps the hold and selection in 2D',
       (t) async {
     final api = FakeApi()
@@ -938,7 +991,7 @@ void main() {
     expect(plan.held, {1});
     expect(plan.selected, {1, 2});
     expect(find.byType(AndroidView), findsNothing);
-    expect(find.byType(Venue3DView), findsNothing);
+    expect(find.byType(SectionMapView), findsNothing);
     expect(find.text('Retry live 3D'), findsNothing);
     expect(find.text('3D Tour'), findsNothing);
     // Polling a new admin setting opens a fresh viewer. A silent WebView
@@ -1041,6 +1094,12 @@ void main() {
     await t.pump(const Duration(seconds: 8));
     await t.pump();
     expect(find.byType(SectionMapView), findsOneWidget);
+    api.viewerVersion = null;
+    await t.pump(const Duration(seconds: 8));
+    await t.pump();
+    expect(find.byType(SectionMapView), findsOneWidget);
+    expect(find.byType(DynamicVenue), findsNothing);
+    expect(find.byType(AndroidView), findsNothing);
     api.viewerVersion = 1;
     api.threeD = false;
     await t.pump(const Duration(seconds: 8));
@@ -1060,10 +1119,7 @@ void main() {
     await press(t, find.text('Seating Plan Layout'));
     expect(find.byType(HallPlan), findsOneWidget);
     expect(find.text('3D Tour'), findsNothing);
-    final plan = find.byKey(const ValueKey('hall-plan'));
-    final rect = t.getRect(plan);
-    await t
-        .tapAt(rect.topLeft + Offset(rect.width * .5, rect.height * 173 / 300));
+    await t.tapAt(seatCenter(t, 1));
     await t.pumpAndSettle();
     expect(t.widget<HallPlan>(find.byType(HallPlan)).selected, {1});
     api.threeD = false;
@@ -1073,44 +1129,54 @@ void main() {
     expect(find.byType(AndroidView), findsNothing);
     expect(api.creates, 0);
   });
-  testWidgets('3D booking allows a held seat to be changed after zoom',
+  testWidgets(
+      '3D without viewer metadata allows a held seat change on the zoomed native plan',
       (t) async {
     final api = FakeApi()..threeD = true;
     await start(t, api);
     await press(t, find.byTooltip('Add VIP'));
     await press(t, find.text('Continue'));
-    final venue = find.byType(Venue3DView);
-    expect(venue, findsOneWidget);
+    HallPlan plan() => t.widget<HallPlan>(find.byType(HallPlan));
+    expect(find.byType(DynamicVenue), findsNothing);
+    expect(find.byType(AndroidView), findsNothing);
     expect(find.text('3D Tour'), findsNothing);
-    expect(find.byType(HallPlan), findsNothing);
-    expect(t.widget<Venue3DView>(venue).map.tables.map((e) => e.w), [60, 120]);
+    expect(plan().map.tables.map((e) => e.w), [60, 120]);
+    expect(plan().held, {1});
+    expect(plan().selected, {1});
     await press(t, find.byTooltip('Zoom in'));
-    final center = t.getCenter(venue);
+    expect(plan().controller!.value.getMaxScaleOnAxis(), 2);
+    final center = seatCenter(t, 1);
     await t.tapAt(center);
     await t.pumpAndSettle();
-    expect(t.widget<Venue3DView>(venue).selectedIds, isEmpty);
+    expect(plan().selected, isEmpty);
     await t.tapAt(center);
     await t.pumpAndSettle();
-    expect(t.widget<Venue3DView>(venue).selectedIds, {1});
+    expect(plan().selected, {1});
     await t.tapAt(center);
     await t.pumpAndSettle();
-    await t.tapAt(center + const Offset(74, 0));
+    await t.tapAt(seatCenter(t, 2));
     await t.pumpAndSettle();
-    expect(t.widget<Venue3DView>(venue).selectedIds, {2});
+    expect(plan().selected, {2});
+    expect(plan().held, {1});
+    expect(api.ids, [1]);
+    expect(api.updates + api.releases, 0);
     await press(t, find.text('Continue'));
     expect(api.ids, [2]);
+    expect(api.creates, 1);
     expect(api.updates, 1);
+    expect(api.releases, 0);
     expect(find.byType(PaymentMethodsScreen), findsOneWidget);
   });
   testWidgets(
-      'direct map lets customers choose a specific chair without a pre-existing hold',
+      'direct map without viewer metadata lets customers choose a specific chair before creating a hold',
       (t) async {
     final api = FakeApi()..threeD = true;
     await start(t, api);
     await press(t, find.text('Seating Plan Layout'));
-    await t.tapAt(t.getCenter(find.byType(Venue3DView)));
+    expect(find.byType(DynamicVenue), findsNothing);
+    await t.tapAt(seatCenter(t, 1));
     await t.pumpAndSettle();
-    expect(t.widget<Venue3DView>(find.byType(Venue3DView)).selectedIds, {1});
+    expect(t.widget<HallPlan>(find.byType(HallPlan)).selected, {1});
     expect(api.creates, 0);
     await press(t, find.text('Continue'));
     expect(api.ids, [1]);
@@ -1120,7 +1186,7 @@ void main() {
   });
   for (final threeD in [false, true]) {
     testWidgets(
-        'zoomed ${threeD ? "3D" : "2D"} preview stays pinned on first and last chair',
+        'zoomed ${threeD ? "3D fallback" : "2D"} preview stays pinned as selection changes',
         (t) async {
       final api = FakeApi()..threeD = threeD;
       await start(t, api);
@@ -1129,11 +1195,8 @@ void main() {
       final rect = t.getRect(viewer);
       final controller =
           t.widget<InteractiveViewer>(viewer).transformationController!;
-      final anchor = threeD
-          ? rect.center
-          : t.getCenter(find.byKey(const ValueKey('hall-plan'))) -
-              Offset(rect.width * 0.125, 0);
-      final local = anchor - rect.topLeft;
+      final id = threeD ? 1 : 2;
+      final local = seatCenter(t, id) - rect.topLeft;
       controller.value = Matrix4.identity()
         ..setEntry(0, 0, 8)
         ..setEntry(1, 1, 8)
@@ -1144,10 +1207,8 @@ void main() {
       for (final selected in [true, false, true]) {
         await t.tapAt(rect.center);
         await t.pumpAndSettle();
-        final ids = threeD
-            ? t.widget<Venue3DView>(find.byType(Venue3DView)).selectedIds
-            : t.widget<HallPlan>(find.byType(HallPlan)).selected;
-        expect(ids, selected ? {threeD ? 1 : 2} : <int>{});
+        final ids = t.widget<HallPlan>(find.byType(HallPlan)).selected;
+        expect(ids, selected ? {id} : <int>{});
         expect(t.getRect(viewer), rect);
         expect(controller.value, original);
         expect(find.text('Continue'), selected ? findsOneWidget : findsNothing);

@@ -100,8 +100,9 @@ final event = EventSummary.fromJson(
     {'id': 1, 'name': 'Live', 'hallName': 'Hall', 'status': 'PUBLISHED'});
 
 class Backend {
-  Backend({this.onlyTables = false});
+  Backend({this.onlyTables = false, this.threeD = false});
   final bool onlyTables;
+  final bool threeD;
   final writes = <Map<String, dynamic>>[];
   List<int> held = [];
   bool seat = false, admission = false;
@@ -140,7 +141,10 @@ class Backend {
           'tables': [table(51)]
         });
       case 'GET /api/events/1/seats':
-        return ok(hall(onlyTables: onlyTables, held: held));
+        return ok({
+          ...hall(onlyTables: onlyTables, held: held),
+          if (threeD) 'seatMap3d': true,
+        });
       case 'GET /api/bookings':
         return ok([if (held.isNotEmpty) booking()]);
       case 'GET /api/bookings/42':
@@ -278,6 +282,28 @@ void main() {
             .booking
             .quantity,
         4);
+  });
+
+  testWidgets(
+      'a 3D hall without viewer metadata keeps whole-table selection on the native plan',
+      (t) async {
+    final server = Backend(threeD: true);
+    await open(t, server, map: true);
+    expect(find.byType(DynamicVenue), findsNothing);
+    expect(find.byType(AndroidView), findsNothing);
+    HallPlan plan() => t.widget<HallPlan>(find.byType(HallPlan));
+    await tapPlan(t, 235, 195);
+    expect(plan().selectedTables, {52});
+    expect(plan().selected, isEmpty);
+    await tapPlan(t, 270, 125);
+    expect(plan().selectedTables, isEmpty);
+    await tapPlan(t, 70, 125);
+    expect(plan().selectedTables, {51});
+    expect(server.writes, isEmpty);
+    await press(t, find.text('Continue'));
+    expect(server.writes.single['tableIds'], [51]);
+    expect(server.writes.single['seatIds'], isEmpty);
+    expect(find.byType(PaymentMethodsScreen), findsOneWidget);
   });
 
   testWidgets(

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -8,19 +7,17 @@ import '../booking/booking_selection.dart';
 import '../booking/hold_coordinator.dart';
 import '../booking/selection_policy.dart';
 import '../diagnostics/diagnostics_log.dart';
+import '../models/booking.dart';
 import '../models/event_summary.dart';
 import '../models/seat_map.dart';
-import '../models/booking.dart';
-import '../models/table_offer.dart';
-import '../widgets/table_options.dart';
-import '../widgets/countdown.dart';
 import '../widgets/event_end_timer.dart';
-import '../widgets/dynamic_venue.dart';
 import '../widgets/ticket_plan.dart';
-import '../widgets/venue_3d_view.dart';
-import '../widgets/section_map_view.dart' show sectionColor, SectionMapView;
 import 'payment_confirmation_screen.dart';
 import 'payment_methods_screen.dart';
+import 'seat_map/plan_toolbar.dart';
+import 'seat_map/plan_view.dart';
+import 'seat_map/selection_bars.dart';
+import 'seat_map/selection_sheets.dart';
 
 class SeatMapScreen extends StatefulWidget {
   const SeatMapScreen({
@@ -57,96 +54,29 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
   SeatMap get _map => _draft.map;
   Booking? get _booking => _draft.booking;
   Timer? _poll;
-  final _view = TransformationController();
-  final _viewport = GlobalKey();
-  final _remote = GlobalKey<DynamicVenueState>();
+  final _camera = SeatPlanCamera();
   bool _full = false;
-  void _focusTable(Rect rect) {
-    final size = _viewport.currentContext?.size;
-    if (size == null || rect.isEmpty) return;
-    final fit = math.min(
-      size.width / (rect.width * 1.45),
-      size.height / (rect.height * 3.35),
-    );
-    _zoom(
-      math.max(1.0, fit / _view.value.getMaxScaleOnAxis()),
-      target: rect.center,
-    );
-  }
-
-  void _zoom(double factor, {Offset? target}) {
-    if (target == null &&
-        (_remote.currentState?.camera(factor > 1 ? 'zoomIn' : 'zoomOut') ??
-            false)) {
-      return;
-    }
-    final size = _viewport.currentContext?.size;
-    if (size == null) return;
-    final center = size.center(Offset.zero);
-    final point = target ?? _view.toScene(center);
-    final scale =
-        (_view.value.getMaxScaleOnAxis() * factor).clamp(1.0, 32.0).toDouble();
-    final offset = center - point * scale;
-    _view.value = Matrix4.identity()
-      ..setEntry(0, 0, scale)
-      ..setEntry(1, 1, scale)
-      ..setEntry(
-        0,
-        3,
-        offset.dx.clamp(size.width * (1 - scale), 0.0).toDouble(),
-      )
-      ..setEntry(
-        1,
-        3,
-        offset.dy.clamp(size.height * (1 - scale), 0.0).toDouble(),
-      );
-  }
-
-  void _expand() {
-    _view.value = Matrix4.identity();
-    setState(() => _full = !_full);
-  }
-
   bool _busy = false, _loading = false, _ended = false, _seatsFailed = false;
 
+  String get _currency => widget.event.currency ?? 'JOD';
+  SeatPlanPresentation get _presentation => SeatPlanPresentation(_draft);
   DateTime? get _endAt =>
       _booking?.eventEndAt ?? widget.eventEndAt ?? widget.event.endAt;
   bool get _expired =>
       _ended || eventHasEnded(_endAt) || _booking?.hasActiveHold == false;
   bool get _complete =>
       !_expired && _draft.count > 0 && _draft.count <= _draft.limit;
-  bool _serverPlan(SeatMap map) =>
-      map.viewerConfig != null &&
-      DynamicVenue.supports(map) &&
-      (map.hasIndividualSeats ||
-          map.offers.isNotEmpty ||
-          map.sections.any((s) => s.isGeneralAdmission && s.hasBoundary));
+  bool get _canEdit => !_busy && !_expired;
 
-  // A terrace has geometry but no individual seat IDs.
-  bool _liveTerraces(SeatMap map) {
-    if (map.seats.isNotEmpty || !DynamicVenue.supports(map)) return false;
-    for (final object in map.tables) {
-      if (object.objectType != 'SEATING_TIERS') continue;
-      final settings = object.viewerData?['sections'];
-      if (settings is! Map) continue;
-      for (final section in map.sections) {
-        if (!section.isGeneralAdmission || !section.hasBoundary) continue;
-        final tier = settings['section:${section.id}'];
-        if (tier is Map && tier['mode'] == 'TERRACE') return true;
-      }
-    }
-    return false;
+  void _expand() {
+    _camera.resetViewport();
+    setState(() => _full = !_full);
   }
 
-  String _presentation(SeatMap map) {
-    if (!map.complete) return 'waiting for seats';
-    if (_serverPlan(map)) return 'server ${map.viewerConfig!['defaultMode']}';
-    if (map.seats.isEmpty && map.offers.isEmpty) {
-      return _liveTerraces(map) ? 'live 3D terraces' : '2D sections';
-    }
-    if (!map.seatMap3d) return map.offers.isEmpty ? '2D seats' : '2D tables';
-    if (map.viewerUrl == null && map.viewerVersion == null) return 'bundled 3D';
-    return 'live 3D';
+  void _holdExpired() {
+    if (!mounted || _ended) return;
+    if (!_busy) DiagnosticsLog.event('Hold expired on map');
+    setState(() => _ended = true);
   }
 
   @override
@@ -154,7 +84,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
     super.initState();
     DiagnosticsLog.event(
       'Map loaded event=${_map.eventId} '
-      'mode=${_presentation(_map)} seats=${_map.seats.length} '
+      'mode=${_presentation.label} seats=${_map.seats.length} '
       'held=${_draft.held.length} tables=${_map.offers.length} '
       'heldTables=${_draft.heldTables.length} limit=${_draft.limit}',
     );
@@ -173,26 +103,26 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
   @override
   void dispose() {
     _poll?.cancel();
-    _view.dispose();
+    _camera.dispose();
     super.dispose();
   }
 
   Future<void> _refresh() async {
-    if (_busy || _loading || _expired) return;
+    if (_loading || !_canEdit) return;
     _loading = true;
     if (_seatsFailed) setState(() => _seatsFailed = false);
     final booking = _booking;
     try {
       final next = await widget.api.seatMap(widget.event.id);
-      if (!mounted || _busy || booking != _booking) return;
-      if (_presentation(next) != _presentation(_map)) {
-        DiagnosticsLog.event(
-          'Map mode changed event=${next.eventId} '
-          'mode=${_presentation(next)}',
-        );
-      }
+      if (!mounted || !_canEdit || booking != _booking) return;
+      final previousMode = _presentation.label;
       final before = _draft.count;
       setState(() => _draft.refresh(next));
+      final mode = _presentation.label;
+      if (mode != previousMode) {
+        DiagnosticsLog.event(
+            'Map mode changed event=${_map.eventId} mode=$mode');
+      }
       if (before != _draft.count) {
         DiagnosticsLog.event(
           'Selection reduced by availability '
@@ -202,7 +132,9 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
       }
     } catch (_) {
       // Retain the last successful snapshot until the next poll.
-      if (mounted && !_map.complete) setState(() => _seatsFailed = true);
+      if (mounted && _canEdit && booking == _booking && !_map.complete) {
+        setState(() => _seatsFailed = true);
+      }
     } finally {
       _loading = false;
     }
@@ -270,103 +202,19 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
   }
 
   Future<void> _chooseAdmission(VenueSection section) async {
-    if (_busy ||
-        _expired ||
+    if (!_canEdit ||
         !section.isGeneralAdmission ||
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
     final id = section.id;
-    final label = _map.sectionLabel(section);
-    var quantity = _draft.admissions[id] ?? 0;
-    final result = await showModalBottomSheet<int>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      backgroundColor: const Color(0xff202024),
-      showDragHandle: true,
-      builder: (sheet) => StatefulBuilder(
-        builder: (context, update) {
-          final current = _map.sectionById(id);
-          final stock = current == null ? 0 : _draft.stock(current);
-          final limit =
-              _draft.limit - _draft.count + (_draft.admissions[id] ?? 0);
-          final price = (section.price ?? 0) + section.serviceFeePerTicket;
-          return SafeArea(
-            top: false,
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    label,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 21,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text('General admission · No assigned seat'),
-                  const SizedBox(height: 6),
-                  Text(
-                    stock == 0
-                        ? 'Unavailable'
-                        : '${amount(price)} ${section.currency ?? widget.event.currency ?? "JOD"} per ticket · $stock available to you',
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      IconButton.filledTonal(
-                        tooltip: 'Remove $label',
-                        onPressed: quantity > 0
-                            ? () => update(() => quantity--)
-                            : null,
-                        icon: const Icon(Icons.remove),
-                      ),
-                      SizedBox(
-                        width: 86,
-                        child: Text(
-                          '$quantity',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontSize: 26,
-                          ),
-                        ),
-                      ),
-                      IconButton.filledTonal(
-                        tooltip: 'Add $label',
-                        onPressed: quantity < math.min(limit, stock)
-                            ? () => update(() => quantity++)
-                            : null,
-                        icon: const Icon(Icons.add),
-                      ),
-                    ],
-                  ),
-                  if (quantity >= limit)
-                    Text(
-                        'Maximum ${_draft.limit} ${_draft.hasTables ? "guests" : "tickets"} per booking.'),
-                  const SizedBox(height: 16),
-                  FilledButton(
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(double.infinity, 48),
-                      backgroundColor: ticketOrange,
-                      foregroundColor: Colors.black,
-                    ),
-                    onPressed: () => Navigator.pop(sheet, quantity),
-                    child: const Text('Apply quantity'),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
+    final result = await showAdmissionSheet(
+      context,
+      draft: _draft,
+      section: section,
+      currency: _currency,
     );
-    if (!mounted || result == null || _busy || _expired) return;
+    if (!mounted || result == null || !_canEdit) return;
     final current = _map.sectionById(id);
     if (current == null ||
         !current.isGeneralAdmission ||
@@ -390,38 +238,14 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
   }
 
   Future<void> _chooseTable() async {
-    if (_busy || _expired) return;
-    final id = await showModalBottomSheet<int>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: planBackground,
-      builder: (sheet) => FractionallySizedBox(
-        heightFactor: .74,
-        child: ListView(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            children: [
-              Text('Choose a table · ${_draft.count}/${_draft.limit} guests',
-                  style: Theme.of(sheet).textTheme.titleLarge),
-              const SizedBox(height: 12),
-              TableOptions(
-                tables:
-                    {..._map.offersById, ..._draft.heldTables}.values.toList(),
-                selected: _draft.tableIds,
-                held: _draft.heldTables.keys.toSet(),
-                remaining: math.max(0, _draft.limit - _draft.count),
-                currency: widget.event.currency ?? 'JOD',
-                onToggle: (id) => Navigator.pop(sheet, id),
-              )
-            ]),
-      ),
-    );
+    if (!_canEdit) return;
+    final id =
+        await showTableSheet(context, draft: _draft, currency: _currency);
     if (mounted && id != null) _toggleTable(id);
   }
 
   void _toggleTable(int id) {
-    if (_busy || _expired) return;
+    if (!_canEdit) return;
     if (_draft.tableIds.contains(id)) {
       setState(() => _draft.tableIds.remove(id));
       DiagnosticsLog.event(
@@ -445,85 +269,13 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
   }
 
   Future<void> _chooseByNumber() async {
-    if (_busy || _expired) return;
-    var search = '';
-    final id = await showModalBottomSheet<int>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: planBackground,
-      builder: (sheet) => StatefulBuilder(
-        builder: (context, update) {
-          final matches = _map.seats
-              .where((seat) => !_map.tableBySeat.containsKey(seat.id))
-              .where(
-                (seat) => '${_map.seatSectionLabel(seat)} ${seat.label}'
-                    .toLowerCase()
-                    .contains(search),
-              )
-              .toList();
-          return Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.viewInsetsOf(context).bottom,
-            ),
-            child: FractionallySizedBox(
-              heightFactor: .8,
-              child: Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: TextField(
-                      decoration: const InputDecoration(
-                        prefixIcon: Icon(Icons.search),
-                        hintText: 'Section or seat number',
-                      ),
-                      onChanged: (text) =>
-                          update(() => search = text.trim().toLowerCase()),
-                    ),
-                  ),
-                  Expanded(
-                    child: ListView.builder(
-                      itemCount: matches.length,
-                      itemBuilder: (context, index) {
-                        final seat = matches[index];
-                        final section = _map.sectionById(seat.sectionId);
-                        final chosen = _draft.selected.contains(seat.id);
-                        final available = chosen ||
-                            SelectionPolicy.seat(seat, _map, _draft.held);
-                        return ListTile(
-                          enabled: available,
-                          leading: Icon(
-                            chosen ? Icons.check_circle : Icons.event_seat,
-                            color: chosen
-                                ? ticketOrange
-                                : available && section != null
-                                    ? sectionColor(section)
-                                    : Colors.grey,
-                          ),
-                          title: Text(seat.label),
-                          subtitle: Text(_map.seatSectionLabel(seat)),
-                          trailing: Text(
-                            available && section != null
-                                ? '${amount(section.price ?? seat.price)} ${section.currency ?? "JOD"}'
-                                : 'Unavailable',
-                          ),
-                          onTap: () => Navigator.pop(sheet, seat.id),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-    if (!mounted || id == null) return;
+    if (!_canEdit) return;
+    final id = await showSeatSearchSheet(context, draft: _draft);
+    if (!mounted || id == null || !_canEdit) return;
     for (final seat in _map.seats) {
       if (seat.id == id) {
         _toggle(seat);
-        _remote.currentState?.camera('focusSeat', seatId: seat.id);
+        _camera.focusSeat(seat.id);
         return;
       }
     }
@@ -540,7 +292,7 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
   }
 
   void _toggle(Seat s) {
-    if (_busy || _expired) return;
+    if (!_canEdit) return;
     final table = _map.tableBySeat[s.id];
     if (table != null) {
       _toggleTable(table.id);
@@ -568,288 +320,17 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
     _logSeatChange(s, added: true);
   }
 
-  // Keep the map's constraints unchanged when the first chair is picked or
-  // the last one is removed. Both painters project around the viewport centre.
-  Widget _selectionRail(Map<int, int> counts) {
-    return SizedBox(
-      height: 48,
-      child: counts.isEmpty && !_draft.hasGa && !_draft.hasTables
-          ? const Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                'Pinch to zoom, then tap a chair or search by number.',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            )
-          : ListView(
-              scrollDirection: Axis.horizontal,
-              children: [
-                if (_draft.hasTables)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ActionChip(
-                      avatar: const Icon(Icons.table_restaurant_outlined,
-                          color: ticketOrange),
-                      label: Text('Tables × ${_draft.tableIds.length}'),
-                      onPressed: _expired || _busy ? null : _chooseTable,
-                    ),
-                  ),
-                for (final t in _draft.selectedTables)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: InputChip(
-                      label: Text('${t.name} · ${t.party}'),
-                      onDeleted: () => _toggleTable(t.id),
-                    ),
-                  ),
-                for (final section in [
-                  ..._map.sections.where((s) => counts.containsKey(s.id)),
-                  ..._map.sections.where(
-                      (s) => s.isGeneralAdmission && !counts.containsKey(s.id))
-                ])
-                  if (section.isGeneralAdmission)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ActionChip(
-                        avatar: Icon(
-                          (counts[section.id] ?? 0) > 0
-                              ? Icons.check_circle
-                              : Icons.add_circle_outline,
-                          color: sectionColor(section),
-                        ),
-                        label: Text(
-                          '${_map.sectionLabel(section)} × ${counts[section.id] ?? 0}',
-                        ),
-                        onPressed: _expired || _busy
-                            ? null
-                            : () => _chooseAdmission(section),
-                      ),
-                    )
-                  else
-                    Center(
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 12),
-                        child: Text(
-                          '${_map.sectionLabel(section)} × ${counts[section.id]}',
-                          style: TextStyle(
-                            color: sectionColor(section),
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ),
-                for (final s in _map.seats)
-                  if (_draft.selected.contains(s.id))
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: InputChip(
-                        label: Text(_map.labels.seat(s.sectionId, s.label)),
-                        onDeleted: () => _toggle(s),
-                      ),
-                    ),
-              ],
-            ),
-    );
-  }
-
-  Widget _previewFooter(Map<int, int> counts) {
-    final empty = _draft.count == 0;
-    final onlyGa = !_map.hasIndividualSeats && !_draft.hasTables;
-    return Material(
-      color: const Color(0xff262626),
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: 76,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${_draft.count} / ${_draft.limit} ${_draft.hasTables ? "guests" : _draft.hasGa ? "tickets" : "seats"}',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        Text(
-                          empty
-                              ? (_draft.hasTables || onlyGa
-                                  ? 'Select tickets'
-                                  : 'Select seats')
-                              : '${amount(totalDue(_map, counts) + _draft.selectedTables.cost)} ${widget.event.currency ?? "JOD"}',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: 20,
-                            color: empty ? Colors.white : ticketOrange,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(0, 46),
-                      backgroundColor: ticketOrange,
-                      foregroundColor: Colors.black,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    onPressed: _busy || (empty && _waiting)
-                        ? null
-                        : empty
-                            ? _draft.hasTables
-                                ? _chooseTable
-                                : onlyGa
-                                    ? () => _chooseAdmission(
-                                          _map.sections.firstWhere(
-                                            (s) =>
-                                                s.isGeneralAdmission &&
-                                                _draft.stock(s) > 0,
-                                            orElse: () =>
-                                                _map.sections.firstWhere(
-                                              (s) => s.isGeneralAdmission,
-                                            ),
-                                          ),
-                                        )
-                                    : _chooseByNumber
-                            : _complete
-                                ? _continue
-                                : null,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        _busy
-                            ? 'Please wait…'
-                            : empty
-                                ? (_draft.hasTables
-                                    ? 'Find a table'
-                                    : onlyGa
-                                        ? 'Choose tickets'
-                                        : 'Find a seat')
-                                : 'Continue',
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// Prices are here, the chairs are not. The 3D viewer starts meanwhile.
-  bool get _waiting =>
-      !_map.complete &&
-      (_map.hasIndividualSeats ||
-          _draft.hasTables ||
-          _map.seatMap3d ||
-          _serverPlan(_map));
-
-  Widget _waitingForSeats() => Center(
-        child: _seatsFailed
-            ? TextButton(
-                onPressed: _refresh,
-                child: const Text('Unable to load the seats. Retry'),
-              )
-            : const CircularProgressIndicator(),
-      );
-
-  Widget _sectionPlan() => SectionMapView(
-        map: _map,
-        onSectionTap: _chooseAdmission,
-        gaQuantities: Map.of(_draft.admissions),
-        admissionStock: _draft.admissionStock,
-      );
-
-  Widget _seatPlan() {
-    if (_waiting && (_seatsFailed || !DynamicVenue.supports(_map))) {
-      return _waitingForSeats();
-    }
-    final selected = Set<int>.of(_draft.selected);
-    final plan = _waiting
-        ? _waitingForSeats()
-        : _map.seats.isEmpty && !_draft.hasTables
-            ? InteractiveViewer(
-                transformationController: _view,
-                maxScale: 32,
-                child: _sectionPlan(),
-              )
-            : HallPlan(
-                controller: _view,
-                map: _map,
-                held: _draft.held,
-                selected: selected,
-                selectedTables: Set.of(_draft.tableIds),
-                heldTables: _draft.heldTables.keys.toSet(),
-                onTableTap: _toggleTable,
-                onSectionTap: _chooseAdmission,
-                gaQuantities: Map.of(_draft.admissions),
-                admissionStock: _draft.admissionStock,
-                onSeat: _toggle,
-              );
-    if (!_map.seatMap3d && !_serverPlan(_map)) return plan;
-
-    // Older servers supply a 3D layout without a dynamic viewer protocol.
-    if (_map.viewerUrl == null && _map.viewerVersion == null) {
-      if (_draft.hasTables) return plan;
-      return InteractiveViewer(
-        transformationController: _view,
-        maxScale: 32,
-        child: RepaintBoundary(
-          child: Venue3DView(
-            map: _map,
-            heldIds: _draft.held,
-            selectedIds: selected,
-            onToggle: _toggle,
-            onFocusTable: _focusTable,
-            controller: _view,
-          ),
-        ),
-      );
-    }
-    return DynamicVenue(
-      key: _remote,
-      map: _map,
-      selected: selected,
-      held: Set.of(_draft.held),
-      onToggle: _toggle,
-      selectedTables: Set.of(_draft.tableIds),
-      heldTables: _draft.heldTables.keys.toSet(),
-      onTableTap: _toggleTable,
-      onSectionTap: _chooseAdmission,
-      gaQuantities: Map.of(_draft.admissions),
-      admissionStock: _draft.admissionStock,
-      fallback: plan,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     watchEventEnd(_endAt);
     if (eventHasEnded(_endAt)) {
       return EndedEventScreen(eventName: widget.event.name);
     }
-    final preview = _booking == null;
+    final plan = _presentation;
     final counts = _draft.counts;
-    final hasSeats = _map.hasIndividualSeats;
-    final zoomable = _waiting ||
-        _draft.hasTables ||
-        hasSeats ||
-        _liveTerraces(_map) ||
-        _serverPlan(_map);
+    final showRail =
+        _draft.hasTables || _draft.hasGa || (!_full && plan.hasSeats);
+    final showFooter = !_full && (_booking != null || showRail);
     return PopScope(
       // Navigation leaves a pending hold intact until explicit cancellation or expiry.
       canPop: !_full && !_busy,
@@ -864,129 +345,38 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    BackButton(
-                      color: Colors.white,
-                      onPressed: () => Navigator.maybePop(context),
-                    ),
-                    if (zoomable)
-                      Flexible(
-                        flex: 8,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                tooltip: 'Zoom out',
-                                icon: const Icon(Icons.remove),
-                                onPressed: () => _zoom(.5),
-                              ),
-                              IconButton(
-                                tooltip: 'Zoom in',
-                                icon: const Icon(Icons.add),
-                                onPressed: () => _zoom(2),
-                              ),
-                              IconButton(
-                                tooltip: 'Fit hall',
-                                icon: const Icon(Icons.fit_screen_outlined),
-                                onPressed: () {
-                                  if (!(_remote.currentState?.camera('fit') ??
-                                      false)) {
-                                    _view.value = Matrix4.identity();
-                                  }
-                                },
-                              ),
-                              IconButton(
-                                tooltip:
-                                    _full ? 'Exit full screen' : 'Full screen',
-                                icon: Icon(
-                                  _full
-                                      ? Icons.fullscreen_exit
-                                      : Icons.fullscreen,
-                                ),
-                                onPressed: _expand,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    if (hasSeats)
-                      IconButton(
-                        tooltip: 'Choose by seat number',
-                        icon: const Icon(Icons.manage_search),
-                        onPressed: _busy || _expired || _waiting
-                            ? null
-                            : _chooseByNumber,
-                      ),
-                    const Spacer(),
-                    if (!preview && _booking!.expiresAt != null)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEFE5FF),
-                          borderRadius: BorderRadius.circular(24),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(
-                              Icons.timer_outlined,
-                              color: Colors.black,
-                              size: 17,
-                            ),
-                            const SizedBox(width: 5),
-                            Countdown(
-                              expiresAt: _booking!.expiresAt!,
-                              onExpired: () {
-                                if (mounted) {
-                                  if (!_ended && !_busy) {
-                                    DiagnosticsLog.event('Hold expired on map');
-                                  }
-                                  setState(() => _ended = true);
-                                }
-                              },
-                              style: const TextStyle(
-                                color: Colors.black,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
+                SeatPlanToolbar(
+                  presentation: plan,
+                  camera: _camera,
+                  fullScreen: _full,
+                  onToggleFullScreen: _expand,
+                  onSearch: _canEdit ? _chooseByNumber : null,
+                  expiresAt: _booking?.expiresAt,
+                  onExpired: _holdExpired,
                 ),
-                if (!_full) ...[
-                  const Text(
-                    'Seating Plan Layout',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 23),
+                if (!_full) SeatPlanHeading(draft: _draft, expired: _expired),
+                if (showRail)
+                  SeatSelectionRail(
+                    draft: _draft,
+                    counts: counts,
+                    enabled: _canEdit,
+                    onChooseTable: _chooseTable,
+                    onRemoveTable: _toggleTable,
+                    onChooseAdmission: _chooseAdmission,
+                    onRemoveSeat: _toggle,
                   ),
-                  const SizedBox(height: 10),
-                  if (!preview || _draft.hasGa || _draft.hasTables)
-                    Text(
-                      _expired
-                          ? 'Your hold expired. Go back to choose tickets again.'
-                          : _draft.hasTables
-                              ? 'Tap a whole table or choose from the list. (${_draft.count}/${_draft.limit} guests)'
-                              : _draft.hasGa
-                                  ? hasSeats
-                                      ? 'Tap a seat or a general admission area. (${_draft.count}/${_draft.limit})'
-                                      : 'Tap a section to choose tickets. No assigned seats. (${_draft.count}/${_draft.limit})'
-                                  : 'Tap seats to add or remove them. Continue to save changes. (${_draft.count}/${_draft.limit})',
-                      style: const TextStyle(fontSize: 14, height: 1.45),
-                    ),
-                ],
-                if (_draft.hasTables || _draft.hasGa || (!_full && hasSeats))
-                  _selectionRail(counts),
                 Expanded(
-                  child: zoomable
-                      ? SizedBox.expand(key: _viewport, child: _seatPlan())
-                      : _sectionPlan(),
+                  child: SeatPlanView(
+                    draft: _draft,
+                    presentation: plan,
+                    camera: _camera,
+                    onSeat: _toggle,
+                    onTable: _toggleTable,
+                    onAdmission: _chooseAdmission,
+                    onRetry: _seatsFailed ? _refresh : null,
+                  ),
                 ),
-                if (!_full && hasSeats) ...[
+                if (!_full && plan.hasSeats) ...[
                   const SizedBox(height: 6),
                   ConstrainedBox(
                     constraints: BoxConstraints(
@@ -1009,20 +399,19 @@ class _SeatMapScreenState extends State<SeatMapScreen> with EventEndTimer {
                 icon: const Icon(Icons.arrow_forward),
               )
             : null,
-        bottomNavigationBar: _full
-            ? null
-            : preview
-                ? (hasSeats || _draft.hasGa || _draft.hasTables
-                    ? _previewFooter(counts)
-                    : null)
-                : TicketTotal(
-                    total: _draft.changed
-                        ? totalDue(_map, counts) + _draft.selectedTables.cost
-                        : _booking!.totalAmount,
-                    currency: widget.event.currency ?? 'JOD',
-                    busy: _busy,
-                    onContinue: _complete ? _continue : null,
-                  ),
+        bottomNavigationBar: showFooter
+            ? SeatSelectionFooter(
+                draft: _draft,
+                counts: counts,
+                currency: _currency,
+                busy: _busy,
+                waiting: plan.waiting,
+                onChooseTable: _chooseTable,
+                onChooseAdmission: _chooseAdmission,
+                onFindSeat: _chooseByNumber,
+                onContinue: _complete ? _continue : null,
+              )
+            : null,
       ),
     );
   }
